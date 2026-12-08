@@ -798,23 +798,34 @@
     const shareSaveBtn = document.getElementById("shareSaveBtn");
     const downloadFallbackBtn = document.getElementById("downloadFallbackBtn");
 
-    const PROC_W = 480;
+    // Resolución interna ligera para mantener fluidez de 30-60 fps sin bloquear el hilo UI en móviles.
+    const PROC_W = 360;
     const procCanvas = document.createElement("canvas");
     const procCtx = procCanvas.getContext("2d", { willReadFrequently: true });
 
     const strokeCanvas = document.createElement("canvas");
-    const strokeCtx = strokeCanvas.getContext("2d", { willReadFrequently: true });
+    const strokeCtx = strokeCanvas.getContext("2d", { willReadFrequently: false });
 
     const frameEmitCanvas = document.createElement("canvas");
-    const frameEmitCtx = frameEmitCanvas.getContext("2d", { willReadFrequently: true });
+    const frameEmitCtx = frameEmitCanvas.getContext("2d", { willReadFrequently: false });
 
     const pwmHoldCanvas = document.createElement("canvas");
-    const pwmHoldCtx = pwmHoldCanvas.getContext("2d", { willReadFrequently: true });
+    const pwmHoldCtx = pwmHoldCanvas.getContext("2d", { willReadFrequently: false });
 
-    let procH = 640;
     let bgMaxBuffer = null;
     let bgCalibrationFrames = 0;
     let prevCentroids = [];
+
+    // Exposición constante pre-calculada en una tabla LUT de 256 entradas para evitar getImageData/putImageData pesados.
+    const exposureLut = new Uint8ClampedArray(256);
+    for (let v = 0; v < 256; v++) {
+      if (v === 0) {
+        exposureLut[v] = 0;
+      } else {
+        const target = Math.min(255, Math.max(168, v));
+        exposureLut[v] = Math.min(255, Math.round((v * target) / v));
+      }
+    }
 
     let currentFacingMode = "environment";
     let videoStream = null;
@@ -823,6 +834,7 @@
     let isRequestingMedia = false;
 
     let isRecording = false;
+    let isStartingRecording = false;
     let mediaRecorder = null;
     let recordedChunks = [];
     let recordingStartTime = 0;
@@ -873,20 +885,33 @@
     });
 
     function syncCanvasDimensions() {
-      const vw = videoEl.videoWidth || 1080;
-      const vh = videoEl.videoHeight || 1920;
-      if (outputCanvas.width !== vw || outputCanvas.height !== vh) {
-        outputCanvas.width = vw;
-        outputCanvas.height = vh;
+      const vw = videoEl.videoWidth || 720;
+      const vh = videoEl.videoHeight || 1280;
+      // Limita la resolución de salida a 720p en el lado mayor para que captureStream + MediaRecorder no saturen el móvil.
+      const maxOutSide = 1280;
+      let outW = vw;
+      let outH = vh;
+      if (Math.max(vw, vh) > maxOutSide) {
+        const ratio = maxOutSide / Math.max(vw, vh);
+        outW = Math.max(2, Math.round(vw * ratio) & ~1);
+        outH = Math.max(2, Math.round(vh * ratio) & ~1);
+      } else {
+        outW = Math.max(2, vw & ~1);
+        outH = Math.max(2, vh & ~1);
       }
-      const nextH = Math.max(240, Math.round((PROC_W * vh) / vw));
+
+      if (outputCanvas.width !== outW || outputCanvas.height !== outH) {
+        outputCanvas.width = outW;
+        outputCanvas.height = outH;
+      }
+
+      const nextH = Math.max(240, Math.round((PROC_W * outH) / outW));
       if (
         procCanvas.width !== PROC_W ||
         procCanvas.height !== nextH ||
         strokeCanvas.width !== PROC_W ||
         strokeCanvas.height !== nextH
       ) {
-        procH = nextH;
         procCanvas.width = PROC_W;
         procCanvas.height = nextH;
 
@@ -963,20 +988,17 @@
           };
           videoEl.addEventListener("loadedmetadata", done, { once: true });
           videoEl.addEventListener("canplay", done, { once: true });
-          setTimeout(done, 1200);
+          setTimeout(done, 1000);
         });
       }
 
       try {
         await videoEl.play();
-      } catch {
-        // En algunos dispositivos iOS/Android el play() puede resolverse tras el siguiente tick.
-      }
+      } catch {}
 
       syncCanvasDimensions();
     }
 
-    // Solicita cámara y micrófono juntos en una única llamada getUserMedia para evitar congelaciones.
     async function requestCameraAndMic(facingMode = currentFacingMode, includeAudio = true) {
       if (isRequestingMedia) {
         return { ok: Boolean(videoStream && videoStream.active), error: null };
@@ -986,9 +1008,9 @@
       try {
         const videoConstraint = {
           facingMode: { ideal: facingMode },
-          width: { ideal: 1280, max: 1920 },
-          height: { ideal: 720, max: 1080 },
-          frameRate: { ideal: 30, max: 60 }
+          width: { ideal: 1280, max: 1280 },
+          height: { ideal: 720, max: 1280 },
+          frameRate: { ideal: 30, max: 30 }
         };
 
         const audioConstraint = includeAudio
@@ -1007,7 +1029,6 @@
             audio: audioConstraint
           });
         } catch (firstErr) {
-          // Si falla por restricciones exactas o falta de micro, reintenta de forma limpia sin congelar el flujo.
           if (firstErr && (firstErr.name === "NotAllowedError" || firstErr.name === "PermissionDeniedError")) {
             throw firstErr;
           }
@@ -1039,13 +1060,9 @@
         const vOnlyStream = new MediaStream(vTracks);
         await attachVideoStreamToElement(vOnlyStream);
 
-        if (aTracks.length > 0) {
-          audioStream = new MediaStream(aTracks);
-        } else {
-          audioStream = null;
-        }
-
+        audioStream = aTracks.length > 0 ? new MediaStream(aTracks) : null;
         currentFacingMode = facingMode;
+
         if (!isRecording) {
           clearLightTrails(false);
         }
@@ -1076,7 +1093,7 @@
     }
 
     switchCamBtn.addEventListener("click", async () => {
-      if (isSwitchingCamera || isRequestingMedia) return;
+      if (isSwitchingCamera || isRequestingMedia || isRecording) return;
       isSwitchingCamera = true;
       const nextMode = currentFacingMode === "environment" ? "user" : "environment";
       try {
@@ -1098,7 +1115,6 @@
       }
     });
 
-    // Filtra tonos de piel y reflectancias pasivas para conservar únicamente luz emitida directa.
     function isSkinOrPassiveReflectance(r, g, b, maxC, minC) {
       const chroma = maxC - minC;
       const isSkinHue =
@@ -1115,31 +1131,8 @@
         chroma <= 135;
 
       if (isSkinHue) return true;
-
       if (chroma < 24 && maxC < 238) return true;
-
       return false;
-    }
-
-    function applyConstantExposure(ctx, w, h) {
-      const img = ctx.getImageData(0, 0, w, h);
-      const d = img.data;
-      for (let i = 0; i < d.length; i += 4) {
-        const a = d[i + 3];
-        if (a === 0) continue;
-        const maxC = Math.max(d[i], d[i + 1], d[i + 2]);
-        if (maxC <= 0) {
-          d[i + 3] = 0;
-          continue;
-        }
-        const targetPeak = Math.min(255, Math.max(150, maxC));
-        const scale = targetPeak / maxC;
-        d[i] = Math.min(255, Math.round(d[i] * scale));
-        d[i + 1] = Math.min(255, Math.round(d[i + 1] * scale));
-        d[i + 2] = Math.min(255, Math.round(d[i + 2] * scale));
-        d[i + 3] = 255;
-      }
-      ctx.putImageData(img, 0, 0);
     }
 
     function drawInterpolatedBridges(ctx, currCentroids) {
@@ -1235,9 +1228,16 @@
         if (isSkinOrPassiveReflectance(r, g, b, maxC, minC)) continue;
 
         const preserveFactor = chroma > 45 ? 0.88 : 1.0;
-        const outR = Math.min(255, Math.round(r * preserveFactor));
-        const outG = Math.min(255, Math.round(g * preserveFactor));
-        const outB = Math.min(255, Math.round(b * preserveFactor));
+        const baseR = Math.min(255, Math.round(r * preserveFactor));
+        const baseG = Math.min(255, Math.round(g * preserveFactor));
+        const baseB = Math.min(255, Math.round(b * preserveFactor));
+        const peak = Math.max(baseR, baseG, baseB);
+        const targetPeak = peak > 0 ? Math.min(255, Math.max(168, peak)) : 0;
+        const scale = peak > 0 ? targetPeak / peak : 1;
+
+        const outR = Math.min(255, Math.round(baseR * scale));
+        const outG = Math.min(255, Math.round(baseG * scale));
+        const outB = Math.min(255, Math.round(baseB * scale));
 
         emit[idx] = outR;
         emit[idx + 1] = outG;
@@ -1295,30 +1295,30 @@
       strokeCtx.globalCompositeOperation = "source-over";
       strokeCtx.drawImage(pwmHoldCtx, 0, 0);
       strokeCtx.restore();
-
-      applyConstantExposure(strokeCtx, w, h);
     }
 
     function renderLoop() {
-      if (videoStream && videoEl.readyState >= 2) {
-        if (videoEl.paused) {
-          videoEl.play().catch(() => {});
-        }
-        syncCanvasDimensions();
-        const cw = outputCanvas.width;
-        const ch = outputCanvas.height;
+      try {
+        if (videoStream && videoEl.readyState >= 2) {
+          if (videoEl.paused) {
+            videoEl.play().catch(() => {});
+          }
+          syncCanvasDimensions();
+          const cw = outputCanvas.width;
+          const ch = outputCanvas.height;
 
-        outCtx.save();
-        outCtx.globalCompositeOperation = "source-over";
-        outCtx.drawImage(videoEl, 0, 0, cw, ch);
+          outCtx.save();
+          outCtx.globalCompositeOperation = "source-over";
+          outCtx.drawImage(videoEl, 0, 0, cw, ch);
 
-        if (isRecording) {
-          processLightPaintingFrame();
-          outCtx.globalCompositeOperation = "lighten";
-          outCtx.drawImage(strokeCanvas, 0, 0, cw, ch);
+          if (isRecording) {
+            processLightPaintingFrame();
+            outCtx.globalCompositeOperation = "lighten";
+            outCtx.drawImage(strokeCanvas, 0, 0, cw, ch);
+          }
+          outCtx.restore();
         }
-        outCtx.restore();
-      }
+      } catch {}
 
       requestAnimationFrame(renderLoop);
     }
@@ -1351,10 +1351,10 @@
     function createMediaRecorderInstance(stream, mime) {
       const optionsList = [];
       if (mime) {
-        optionsList.push({ mimeType: mime, videoBitsPerSecond: 4500000 });
+        optionsList.push({ mimeType: mime, videoBitsPerSecond: 3000000 });
         optionsList.push({ mimeType: mime });
       }
-      optionsList.push({ videoBitsPerSecond: 4500000 });
+      optionsList.push({ videoBitsPerSecond: 3000000 });
       optionsList.push(undefined);
 
       for (const opts of optionsList) {
@@ -1366,102 +1366,116 @@
     }
 
     async function startRecording() {
-      if (isRecording || isRequestingMedia) return;
-
-      // Garantiza cámara activa y permiso conjunto de cámara + micrófono sin tocar el flujo de vídeo en vivo.
-      if (!videoStream || !audioStream) {
-        const res = await requestCameraAndMic(currentFacingMode, true);
-        if (!res.ok) {
-          showPermissionError(res.error);
-          return;
-        }
-      }
-
-      if (!outputCanvas.width || !outputCanvas.height) {
-        syncCanvasDimensions();
-      }
-
-      if (typeof outputCanvas.captureStream !== "function") {
-        showToast("Tu navegador no soporta grabación de lienzo");
-        return;
-      }
-
-      clearLightTrails(true);
-
-      const canvasStream = outputCanvas.captureStream(30);
-      const combinedTracks = [...canvasStream.getVideoTracks()];
-
-      if (audioStream) {
-        const micTracks = audioStream.getAudioTracks().filter((t) => t.readyState === "live" && t.enabled);
-        combinedTracks.push(...micTracks);
-      }
-
-      const mixedStream = new MediaStream(combinedTracks);
-      const chosenMime = pickSupportedVideoMimeType();
-      recordedChunks = [];
-
-      let recorder = createMediaRecorderInstance(mixedStream, chosenMime);
-      // Si falla al incluir pista de audio en algún navegador móvil, reintenta solo con vídeo del lienzo.
-      if (!recorder && combinedTracks.length > 1) {
-        const videoOnlyStream = new MediaStream(canvasStream.getVideoTracks());
-        recorder = createMediaRecorderInstance(videoOnlyStream, chosenMime);
-      }
-
-      if (!recorder) {
-        showToast("No se pudo iniciar la grabación de vídeo");
-        return;
-      }
-
-      mediaRecorder = recorder;
-      currentExportMime = mediaRecorder.mimeType || chosenMime || "video/webm";
-
-      mediaRecorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          recordedChunks.push(ev.data);
-        }
-      };
-
-      mediaRecorder.onstop = () => {
-        const finalMime = mediaRecorder.mimeType || currentExportMime || "video/webm";
-        const ext = finalMime.includes("mp4") ? "mp4" : "webm";
-        const blob = new Blob(recordedChunks, { type: finalMime });
-        if (blob.size > 0) {
-          openPreviewModal({
-            type: "video",
-            blob,
-            mime: finalMime,
-            filename: `lightpaint-${Date.now()}.${ext}`
-          });
-        } else {
-          showToast("No se capturaron datos de vídeo");
-        }
-      };
+      if (isRecording || isStartingRecording || isRequestingMedia) return;
+      isStartingRecording = true;
 
       try {
-        mediaRecorder.start(250);
-      } catch {
-        // Algunos dispositivos iOS/Safari no aceptan timeslice en start() o requieren start() sin argumentos.
-        try {
-          mediaRecorder.start();
-        } catch {
-          showToast("Error al comenzar a grabar");
-          mediaRecorder = null;
+        // Pide permisos conjuntos si aún no se concedieron; si ya existen, no toca el stream activo.
+        if (!videoStream || !audioStream) {
+          const res = await requestCameraAndMic(currentFacingMode, true);
+          if (!res.ok) {
+            showPermissionError(res.error);
+            return;
+          }
+        }
+
+        if (!outputCanvas.width || !outputCanvas.height) {
+          syncCanvasDimensions();
+        }
+
+        if (typeof outputCanvas.captureStream !== "function" || typeof MediaRecorder === "undefined") {
+          showToast("Grabación no compatible en este navegador");
           return;
         }
+
+        clearLightTrails(true);
+
+        // Asegura que el lienzo ya tiene al menos un fotograma pintado antes de capturar el stream.
+        if (videoStream && videoEl.readyState >= 2) {
+          outCtx.drawImage(videoEl, 0, 0, outputCanvas.width, outputCanvas.height);
+        }
+
+        const canvasStream = outputCanvas.captureStream(24);
+        const combinedTracks = [...canvasStream.getVideoTracks()];
+
+        if (audioStream) {
+          const micTracks = audioStream.getAudioTracks().filter((t) => t.readyState === "live" && t.enabled);
+          combinedTracks.push(...micTracks);
+        }
+
+        const mixedStream = new MediaStream(combinedTracks);
+        const chosenMime = pickSupportedVideoMimeType();
+        recordedChunks = [];
+
+        let recorder = createMediaRecorderInstance(mixedStream, chosenMime);
+        if (!recorder && combinedTracks.length > 1) {
+          const videoOnlyStream = new MediaStream(canvasStream.getVideoTracks());
+          recorder = createMediaRecorderInstance(videoOnlyStream, chosenMime);
+        }
+
+        if (!recorder) {
+          showToast("No se pudo iniciar la grabación");
+          return;
+        }
+
+        mediaRecorder = recorder;
+        currentExportMime = mediaRecorder.mimeType || chosenMime || "video/webm";
+
+        mediaRecorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            recordedChunks.push(ev.data);
+          }
+        };
+
+        mediaRecorder.onstop = () => {
+          const finalMime = mediaRecorder.mimeType || currentExportMime || "video/webm";
+          const ext = finalMime.includes("mp4") ? "mp4" : "webm";
+          const blob = new Blob(recordedChunks, { type: finalMime });
+          if (blob.size > 0) {
+            openPreviewModal({
+              type: "video",
+              blob,
+              mime: finalMime,
+              filename: `lightpaint-${Date.now()}.${ext}`
+            });
+          } else {
+            showToast("No se capturaron datos de vídeo");
+          }
+        };
+
+        // Activa el estado de grabación primero para que el bucle renderice sin demora.
+        isRecording = true;
+        recordingStartTime = Date.now();
+        recTimerEl.textContent = "00:00";
+        recPill.classList.add("visible");
+        recordBtn.classList.add("recording");
+        recordLabel.textContent = "Detener";
+        clearBtn.disabled = false;
+
+        try {
+          mediaRecorder.start(500);
+        } catch {
+          try {
+            mediaRecorder.start();
+          } catch {
+            isRecording = false;
+            recPill.classList.remove("visible");
+            recordBtn.classList.remove("recording");
+            recordLabel.textContent = "Grabar";
+            clearBtn.disabled = true;
+            mediaRecorder = null;
+            showToast("Error al iniciar la grabación");
+            return;
+          }
+        }
+
+        timerInterval = setInterval(() => {
+          const elapsed = Math.floor((Date.now() - recordingStartTime) / 1000);
+          recTimerEl.textContent = formatDuration(elapsed);
+        }, 250);
+      } finally {
+        isStartingRecording = false;
       }
-
-      isRecording = true;
-      recordingStartTime = Date.now();
-      recTimerEl.textContent = "00:00";
-      recPill.classList.add("visible");
-      recordBtn.classList.add("recording");
-      recordLabel.textContent = "Detener";
-      clearBtn.disabled = false;
-
-      timerInterval = setInterval(() => {
-        const elapsed = Math.floor((Date.now() - recordingStartTime) / 1000);
-        recTimerEl.textContent = formatDuration(elapsed);
-      }, 250);
     }
 
     function stopRecording() {
