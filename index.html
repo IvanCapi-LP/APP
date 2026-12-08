@@ -808,11 +808,8 @@
     const frameEmitCanvas = document.createElement("canvas");
     const frameEmitCtx = frameEmitCanvas.getContext("2d", { willReadFrequently: false });
 
-    const pwmHoldCanvas = document.createElement("canvas");
-    const pwmHoldCtx = pwmHoldCanvas.getContext("2d", { willReadFrequently: false });
-
-    let bgMaxBuffer = null;
-    let bgCalibrationFrames = 0;
+    let bgMeanBuffer = null;
+    let bgStableCount = null;
     let prevCentroids = [];
 
     let currentFacingMode = "environment";
@@ -915,12 +912,8 @@
         frameEmitCanvas.height = nextH;
         frameEmitCtx.clearRect(0, 0, PROC_W, nextH);
 
-        pwmHoldCanvas.width = PROC_W;
-        pwmHoldCanvas.height = nextH;
-        pwmHoldCtx.clearRect(0, 0, PROC_W, nextH);
-
-        bgMaxBuffer = new Uint8ClampedArray(PROC_W * nextH);
-        bgCalibrationFrames = 0;
+        bgMeanBuffer = new Float32Array(PROC_W * nextH);
+        bgStableCount = new Uint16Array(PROC_W * nextH);
         prevCentroids = [];
       }
     }
@@ -928,11 +921,10 @@
     function clearLightTrails(recalibrateBg = true) {
       strokeCtx.clearRect(0, 0, strokeCanvas.width, strokeCanvas.height);
       frameEmitCtx.clearRect(0, 0, frameEmitCanvas.width, frameEmitCanvas.height);
-      pwmHoldCtx.clearRect(0, 0, pwmHoldCanvas.width, pwmHoldCanvas.height);
       prevCentroids = [];
-      if (recalibrateBg && bgMaxBuffer) {
-        bgMaxBuffer.fill(0);
-        bgCalibrationFrames = 0;
+      if (recalibrateBg && bgMeanBuffer && bgStableCount) {
+        bgMeanBuffer.fill(0);
+        bgStableCount.fill(0);
       }
     }
 
@@ -1184,26 +1176,38 @@
         const minC = Math.min(r, g, b);
         const chroma = maxC - minC;
 
-        const isBrightSource = maxC >= threshold;
-        const isColoredLedSource = chroma >= 45 && maxC >= Math.max(55, threshold - 50);
-        if (!isBrightSource && !isColoredLedSource) continue;
-
-        if (ignoreStaticBg && bgMaxBuffer) {
-          const prevBg = bgMaxBuffer[p];
-          if (prevBg > 0 && maxC < 215 && maxC - prevBg < 6) {
-            // Actualiza suavemente el nivel de fondo estático para no bloquear nuevas luces aportadas.
-            bgMaxBuffer[p] = Math.min(255, Math.round(prevBg * 0.92 + maxC * 0.08));
-            continue;
+        let isStaticBg = false;
+        if (ignoreStaticBg && bgMeanBuffer && bgStableCount) {
+          const prevMean = bgMeanBuffer[p];
+          const stableCnt = bgStableCount[p];
+          if (stableCnt >= 18 && Math.abs(maxC - prevMean) <= 7 && maxC < 220) {
+            isStaticBg = true;
           }
-          bgMaxBuffer[p] = Math.max(prevBg, Math.min(255, maxC));
+          if (prevMean === 0) {
+            bgMeanBuffer[p] = maxC;
+            bgStableCount[p] = 1;
+          } else if (Math.abs(maxC - prevMean) <= 12) {
+            bgMeanBuffer[p] = prevMean * 0.94 + maxC * 0.06;
+            bgStableCount[p] = Math.min(200, stableCnt + 1);
+          } else {
+            // Cambio brusco de luz: reajusta el contador para captar la luz aportada.
+            bgMeanBuffer[p] = prevMean * 0.6 + maxC * 0.4;
+            bgStableCount[p] = Math.max(1, Math.floor(stableCnt * 0.25));
+          }
         }
 
-        const preserveFactor = chroma > 40 ? 0.95 : 1.0;
+        if (isStaticBg) continue;
+
+        const isBrightSource = maxC >= threshold;
+        const isColoredLedSource = chroma >= 40 && maxC >= Math.max(50, threshold - 55);
+        if (!isBrightSource && !isColoredLedSource) continue;
+
+        const preserveFactor = chroma > 35 ? 0.96 : 1.0;
         const baseR = Math.min(255, Math.round(r * preserveFactor));
         const baseG = Math.min(255, Math.round(g * preserveFactor));
         const baseB = Math.min(255, Math.round(b * preserveFactor));
         const peak = Math.max(baseR, baseG, baseB);
-        const targetPeak = peak > 0 ? Math.min(255, Math.max(190, peak)) : 0;
+        const targetPeak = peak > 0 ? Math.min(255, Math.max(200, peak)) : 0;
         const scale = peak > 0 ? targetPeak / peak : 1;
 
         const outR = Math.min(255, Math.round(baseR * scale));
@@ -1225,23 +1229,9 @@
         activeCount++;
       }
 
-      if (activeCount > pixelCount * 0.65) {
-        frameEmitCtx.clearRect(0, 0, w, h);
-      } else {
-        frameEmitCtx.putImageData(emitImg, 0, 0);
-      }
-
-      pwmHoldCtx.save();
-      pwmHoldCtx.globalCompositeOperation = "source-over";
-      pwmHoldCtx.globalAlpha = 0.85;
-      pwmHoldCtx.drawImage(pwmHoldCanvas, 0, 0);
-      pwmHoldCtx.globalAlpha = 1.0;
-      pwmHoldCtx.drawImage(frameEmitCanvas, 0, 0);
-      pwmHoldCtx.restore();
-
       const persistence = Number(persistenceSlider.value);
       if (persistence < 100) {
-        const fadeStep = ((100 - persistence) / 100) * 0.14;
+        const fadeStep = ((100 - persistence) / 100) * 0.12;
         strokeCtx.save();
         strokeCtx.globalCompositeOperation = "destination-out";
         strokeCtx.fillStyle = `rgba(0, 0, 0, ${fadeStep.toFixed(4)})`;
@@ -1249,23 +1239,29 @@
         strokeCtx.restore();
       }
 
-      const centroids = [];
-      if (activeCount > 0 && activeCount <= pixelCount * 0.65) {
+      if (activeCount > 0 && activeCount <= pixelCount * 0.7) {
+        frameEmitCtx.putImageData(emitImg, 0, 0);
+
+        strokeCtx.save();
+        strokeCtx.globalCompositeOperation = "lighter";
+        strokeCtx.drawImage(frameEmitCanvas, 0, 0, outW, outH);
+        strokeCtx.restore();
+
         const cx = sumX / activeCount;
         const cy = sumY / activeCount;
         const avgR = Math.round(sumR / activeCount);
         const avgG = Math.round(sumG / activeCount);
         const avgB = Math.round(sumB / activeCount);
-        const approxRadius = Math.max(2.8, Math.min(18, Math.sqrt(activeCount / Math.PI)));
-        centroids.push({ x: cx, y: cy, r: avgR, g: avgG, b: avgB, radius: approxRadius });
+        const approxRadius = Math.max(3.0, Math.min(18, Math.sqrt(activeCount / Math.PI)));
+        drawInterpolatedBridges(
+          strokeCtx,
+          [{ x: cx, y: cy, r: avgR, g: avgG, b: avgB, radius: approxRadius }],
+          scaleX,
+          scaleY
+        );
+      } else {
+        prevCentroids = [];
       }
-
-      strokeCtx.save();
-      strokeCtx.globalCompositeOperation = "lighter";
-      strokeCtx.drawImage(pwmHoldCtx, 0, 0, outW, outH);
-      strokeCtx.restore();
-
-      drawInterpolatedBridges(strokeCtx, centroids, scaleX, scaleY);
     }
 
     function renderLoop() {
