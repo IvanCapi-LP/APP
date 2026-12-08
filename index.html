@@ -656,9 +656,9 @@
       <div class="slider-group">
         <div class="slider-header">
           <span>Umbral de brillo</span>
-          <span id="thresholdVal" class="slider-value">135</span>
+          <span id="thresholdVal" class="slider-value">115</span>
         </div>
-        <input id="thresholdSlider" type="range" min="50" max="245" step="1" value="135" />
+        <input id="thresholdSlider" type="range" min="40" max="245" step="1" value="115" />
       </div>
 
       <div class="toggle-row">
@@ -802,6 +802,7 @@
     const procCanvas = document.createElement("canvas");
     const procCtx = procCanvas.getContext("2d", { willReadFrequently: true });
 
+    // Acumulador de estelas en resolución completa para máxima nitidez y trazo continuo.
     const strokeCanvas = document.createElement("canvas");
     const strokeCtx = strokeCanvas.getContext("2d", { willReadFrequently: false });
 
@@ -887,24 +888,29 @@
         outH = Math.max(2, vh & ~1);
       }
 
-      if (outputCanvas.width !== outW || outputCanvas.height !== outH) {
+      if (
+        outputCanvas.width !== outW ||
+        outputCanvas.height !== outH ||
+        strokeCanvas.width !== outW ||
+        strokeCanvas.height !== outH
+      ) {
         outputCanvas.width = outW;
         outputCanvas.height = outH;
+
+        strokeCanvas.width = outW;
+        strokeCanvas.height = outH;
+        strokeCtx.clearRect(0, 0, outW, outH);
       }
 
       const nextH = Math.max(240, Math.round((PROC_W * outH) / outW));
       if (
         procCanvas.width !== PROC_W ||
         procCanvas.height !== nextH ||
-        strokeCanvas.width !== PROC_W ||
-        strokeCanvas.height !== nextH
+        frameEmitCanvas.width !== PROC_W ||
+        frameEmitCanvas.height !== nextH
       ) {
         procCanvas.width = PROC_W;
         procCanvas.height = nextH;
-
-        strokeCanvas.width = PROC_W;
-        strokeCanvas.height = nextH;
-        strokeCtx.clearRect(0, 0, PROC_W, nextH);
 
         frameEmitCanvas.width = PROC_W;
         frameEmitCanvas.height = nextH;
@@ -915,7 +921,7 @@
         pwmHoldCtx.clearRect(0, 0, PROC_W, nextH);
 
         bgMaxBuffer = new Uint8ClampedArray(PROC_W * nextH);
-        bgCalibrationFrames = isRecording ? 2 : 0;
+        bgCalibrationFrames = isRecording ? 1 : 0;
         prevCentroids = [];
       }
     }
@@ -927,7 +933,7 @@
       prevCentroids = [];
       if (recalibrateBg && bgMaxBuffer) {
         bgMaxBuffer.fill(0);
-        bgCalibrationFrames = 2;
+        bgCalibrationFrames = 1;
       }
     }
 
@@ -1102,37 +1108,13 @@
       }
     });
 
-    // Filtra piel y superficies difusas pasivas sin descartar LEDs brillantes ni luces aportadas.
-    function isSkinOrPassiveReflectance(r, g, b, maxC, minC) {
-      const chroma = maxC - minC;
-      // Si el emisor es muy intenso o muy saturado, corresponde a luz aportada/LED y no se bloquea.
-      if (maxC >= 218 || chroma >= 92) return false;
-
-      const isSkinHue =
-        r > g &&
-        g > b &&
-        r >= 72 &&
-        r <= 215 &&
-        g >= 38 &&
-        b >= 18 &&
-        (r - g) >= 14 &&
-        (r - g) <= 85 &&
-        (g - b) >= 6 &&
-        (r - b) >= 26 &&
-        chroma <= 105;
-
-      if (isSkinHue) return true;
-      if (chroma < 18 && maxC < 210) return true;
-      return false;
-    }
-
-    function drawInterpolatedBridges(ctx, currCentroids) {
+    function drawInterpolatedBridges(ctx, currCentroids, scaleX, scaleY) {
       if (!prevCentroids.length || !currCentroids.length) {
         prevCentroids = currCentroids;
         return;
       }
 
-      const maxLinkDist = Math.max(procCanvas.width, procCanvas.height) * 0.34;
+      const maxLinkDist = Math.max(procCanvas.width, procCanvas.height) * 0.42;
 
       for (let i = 0; i < currCentroids.length; i++) {
         const c = currCentroids[i];
@@ -1144,7 +1126,7 @@
           const dx = c.x - p.x;
           const dy = c.y - p.y;
           const dist = Math.hypot(dx, dy);
-          if (dist > 1.5 && dist < bestDist) {
+          if (dist > 0.8 && dist < bestDist) {
             bestDist = dist;
             bestPrev = p;
           }
@@ -1152,14 +1134,14 @@
 
         if (bestPrev) {
           ctx.save();
-          ctx.globalCompositeOperation = "source-over";
-          ctx.strokeStyle = `rgb(${c.r}, ${c.g}, ${c.b})`;
-          ctx.lineWidth = Math.max(2.6, Math.min(16, c.radius * 1.5));
+          ctx.globalCompositeOperation = "lighter";
+          ctx.strokeStyle = `rgba(${c.r}, ${c.g}, ${c.b}, 0.92)`;
+          ctx.lineWidth = Math.max(4, Math.min(24, c.radius * 2.2 * ((scaleX + scaleY) * 0.5)));
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
           ctx.beginPath();
-          ctx.moveTo(bestPrev.x, bestPrev.y);
-          ctx.lineTo(c.x, c.y);
+          ctx.moveTo(bestPrev.x * scaleX, bestPrev.y * scaleY);
+          ctx.lineTo(c.x * scaleX, c.y * scaleY);
           ctx.stroke();
           ctx.restore();
         }
@@ -1171,6 +1153,10 @@
     function processLightPaintingFrame() {
       const w = procCanvas.width;
       const h = procCanvas.height;
+      const outW = strokeCanvas.width;
+      const outH = strokeCanvas.height;
+      const scaleX = outW / w;
+      const scaleY = outH / h;
       const pixelCount = w * h;
 
       procCtx.drawImage(videoEl, 0, 0, w, h);
@@ -1209,23 +1195,24 @@
         const minC = Math.min(r, g, b);
         const chroma = maxC - minC;
 
-        // Permite capturar tanto luces intensas como LEDs coloreados de saturación marcada.
-        const passesLightGate = maxC >= threshold || (chroma >= 75 && maxC >= Math.max(85, threshold - 35));
-        if (!passesLightGate) continue;
+        // Detecta cualquier punto luminoso por encima del umbral o fuente de color saturada.
+        const isBrightSource = maxC >= threshold;
+        const isColoredLedSource = chroma >= 55 && maxC >= Math.max(65, threshold - 45);
+        if (!isBrightSource && !isColoredLedSource) continue;
 
         if (ignoreStaticBg && bgMaxBuffer && bgCalibrationFrames === 0) {
           const bgLevel = bgMaxBuffer[p];
-          if (maxC - bgLevel < 18) continue;
+          // Solo descarta si el píxel ya estaba igual de brillante desde el inicio y no es un foco intenso.
+          if (maxC < 210 && maxC - bgLevel < 10) continue;
         }
 
-        if (isSkinOrPassiveReflectance(r, g, b, maxC, minC)) continue;
-
-        const preserveFactor = chroma > 45 ? 0.92 : 1.0;
+        // Exposición constante por píxel emisor para trazo uniforme.
+        const preserveFactor = chroma > 45 ? 0.94 : 1.0;
         const baseR = Math.min(255, Math.round(r * preserveFactor));
         const baseG = Math.min(255, Math.round(g * preserveFactor));
         const baseB = Math.min(255, Math.round(b * preserveFactor));
         const peak = Math.max(baseR, baseG, baseB);
-        const targetPeak = peak > 0 ? Math.min(255, Math.max(175, peak)) : 0;
+        const targetPeak = peak > 0 ? Math.min(255, Math.max(185, peak)) : 0;
         const scale = peak > 0 ? targetPeak / peak : 1;
 
         const outR = Math.min(255, Math.round(baseR * scale));
@@ -1247,15 +1234,16 @@
         activeCount++;
       }
 
-      if (activeCount > pixelCount * 0.35) {
+      if (activeCount > pixelCount * 0.55) {
         frameEmitCtx.clearRect(0, 0, w, h);
       } else {
         frameEmitCtx.putImageData(emitImg, 0, 0);
       }
 
+      // Retención anti-PWM en pwmHoldCanvas.
       pwmHoldCtx.save();
       pwmHoldCtx.globalCompositeOperation = "source-over";
-      pwmHoldCtx.globalAlpha = 0.78;
+      pwmHoldCtx.globalAlpha = 0.82;
       pwmHoldCtx.drawImage(pwmHoldCanvas, 0, 0);
       pwmHoldCtx.globalAlpha = 1.0;
       pwmHoldCtx.drawImage(frameEmitCanvas, 0, 0);
@@ -1267,27 +1255,28 @@
         strokeCtx.save();
         strokeCtx.globalCompositeOperation = "destination-out";
         strokeCtx.fillStyle = `rgba(0, 0, 0, ${fadeStep.toFixed(4)})`;
-        strokeCtx.fillRect(0, 0, w, h);
+        strokeCtx.fillRect(0, 0, outW, outH);
         strokeCtx.restore();
       }
 
       const centroids = [];
-      if (activeCount > 0 && activeCount <= pixelCount * 0.35) {
+      if (activeCount > 0 && activeCount <= pixelCount * 0.55) {
         const cx = sumX / activeCount;
         const cy = sumY / activeCount;
         const avgR = Math.round(sumR / activeCount);
         const avgG = Math.round(sumG / activeCount);
         const avgB = Math.round(sumB / activeCount);
-        const approxRadius = Math.max(2.4, Math.min(15, Math.sqrt(activeCount / Math.PI)));
+        const approxRadius = Math.max(2.5, Math.min(16, Math.sqrt(activeCount / Math.PI)));
         centroids.push({ x: cx, y: cy, r: avgR, g: avgG, b: avgB, radius: approxRadius });
       }
 
-      drawInterpolatedBridges(pwmHoldCtx, centroids);
-
+      // Aplica la luz retenida y los puentes interpolados en el lienzo de estelas a resolución completa.
       strokeCtx.save();
-      strokeCtx.globalCompositeOperation = "source-over";
-      strokeCtx.drawImage(pwmHoldCtx, 0, 0);
+      strokeCtx.globalCompositeOperation = "lighter";
+      strokeCtx.drawImage(pwmHoldCtx, 0, 0, outW, outH);
       strokeCtx.restore();
+
+      drawInterpolatedBridges(strokeCtx, centroids, scaleX, scaleY);
     }
 
     function renderLoop() {
