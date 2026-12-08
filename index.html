@@ -810,6 +810,8 @@
 
     let baselineFrame = null; // Captura RGB del primer fotograma al iniciar la grabación
     let prevCentroids = [];
+    let pwmHoldBuffer = null;
+    const PWM_RETENTION = 0.78;
 
     let currentFacingMode = "environment";
     let videoStream = null;
@@ -913,6 +915,7 @@
 
         baselineFrame = null;
         prevCentroids = [];
+        pwmHoldBuffer = new Float32Array(PROC_W * nextH * 4);
       }
     }
 
@@ -920,6 +923,9 @@
       strokeCtx.clearRect(0, 0, strokeCanvas.width, strokeCanvas.height);
       frameEmitCtx.clearRect(0, 0, frameEmitCanvas.width, frameEmitCanvas.height);
       prevCentroids = [];
+      if (pwmHoldBuffer) {
+        pwmHoldBuffer.fill(0);
+      }
       if (recalibrateBg) {
         baselineFrame = null;
       }
@@ -1102,7 +1108,7 @@
         return;
       }
 
-      const maxLinkDist = Math.max(procCanvas.width, procCanvas.height) * 0.45;
+      const maxLinkDist = Math.max(procCanvas.width, procCanvas.height) * 0.55;
 
       for (let i = 0; i < currCentroids.length; i++) {
         const c = currCentroids[i];
@@ -1114,23 +1120,38 @@
           const dx = c.x - p.x;
           const dy = c.y - p.y;
           const dist = Math.hypot(dx, dy);
-          if (dist > 0.5 && dist < bestDist) {
+          if (dist > 0.25 && dist < bestDist) {
             bestDist = dist;
             bestPrev = p;
           }
         }
 
         if (bestPrev) {
+          const steps = Math.max(2, Math.min(14, Math.ceil(bestDist / 4)));
           ctx.save();
           ctx.globalCompositeOperation = "lighter";
-          ctx.strokeStyle = `rgba(${c.r}, ${c.g}, ${c.b}, 0.95)`;
-          ctx.lineWidth = Math.max(5, Math.min(28, c.radius * 2.4 * ((scaleX + scaleY) * 0.5)));
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
-          ctx.beginPath();
-          ctx.moveTo(bestPrev.x * scaleX, bestPrev.y * scaleY);
-          ctx.lineTo(c.x * scaleX, c.y * scaleY);
-          ctx.stroke();
+
+          for (let s = 1; s <= steps; s++) {
+            const t = s / steps;
+            const ix = (bestPrev.x + (c.x - bestPrev.x) * t) * scaleX;
+            const iy = (bestPrev.y + (c.y - bestPrev.y) * t) * scaleY;
+            const px = (bestPrev.x + (c.x - bestPrev.x) * ((s - 1) / steps)) * scaleX;
+            const py = (bestPrev.y + (c.y - bestPrev.y) * ((s - 1) / steps)) * scaleY;
+            const ir = Math.round(bestPrev.r + (c.r - bestPrev.r) * t);
+            const ig = Math.round(bestPrev.g + (c.g - bestPrev.g) * t);
+            const ib = Math.round(bestPrev.b + (c.b - bestPrev.b) * t);
+            const iRad = bestPrev.radius + (c.radius - bestPrev.radius) * t;
+
+            ctx.strokeStyle = `rgba(${ir}, ${ig}, ${ib}, 0.92)`;
+            ctx.lineWidth = Math.max(5, Math.min(28, iRad * 2.4 * ((scaleX + scaleY) * 0.5)));
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.lineTo(ix, iy);
+            ctx.stroke();
+          }
+
           ctx.restore();
         }
       }
@@ -1160,6 +1181,10 @@
 
       const threshold = Number(thresholdSlider.value);
       const ignoreStaticBg = ignoreStaticBgToggle.checked;
+
+      if (!pwmHoldBuffer || pwmHoldBuffer.length !== pixelCount * 4) {
+        pwmHoldBuffer = new Float32Array(pixelCount * 4);
+      }
 
       const emitImg = frameEmitCtx.createImageData(w, h);
       const emit = emitImg.data;
@@ -1201,69 +1226,114 @@
         const addedLum = lumCurr - lumBase;
 
         // Cambio cromático añadido respecto al primer fotograma (tono y saturación nuevos)
-        const baseMax = Math.max(bR, bG, bB);
-        const baseMin = Math.min(bR, bG, bB);
-        const baseChroma = baseMax - baseMin;
-
+        const baseChroma = Math.max(bR, bG, bB) - Math.min(bR, bG, bB);
         const currMax = Math.max(r, g, b);
         const currMin = Math.min(r, g, b);
         const currChroma = currMax - currMin;
+        const satCurr = currMax > 0 ? currChroma / currMax : 0;
 
         const chromaDeltaMag = Math.hypot(dR - (dR + dG + dB) / 3, dG - (dR + dG + dB) / 3, dB - (dR + dG + dB) / 3);
         const addedChromaShift = Math.max(0, currChroma - baseChroma);
 
-        // Si se activa "Ignorar luces fijas del fondo", exige un aporte real sobre la referencia inicial
-        if (ignoreStaticBg) {
-          const hasIntensityGain = addedLum >= minAddedLum && maxPosDelta >= minAddedLum;
-          const hasChromaticGain = (addedChromaShift >= minAddedChroma || chromaDeltaMag >= minAddedChroma * 1.15) && maxPosDelta >= Math.max(10, Math.round(minAddedLum * 0.65));
-          if (!hasIntensityGain && !hasChromaticGain) continue;
-        } else {
-          const isBrightSource = currMax >= threshold;
-          const isColoredSource = currChroma >= minAddedChroma && currMax >= Math.max(45, threshold - 50);
-          if (!isBrightSource && !isColoredSource) continue;
+        // Filtro anti-piel calibrado: excluye únicamente tonos de piel moderados y superficies apagadas,
+        // dejando pasar siempre luces intensas o fuertemente saturadas.
+        const isStronglySaturated = satCurr >= 0.62 && currChroma >= 65;
+        const isIntenseEmitter = currMax >= Math.max(210, threshold + 55) || addedLum >= 120;
+        const isModerateSkinTone =
+          !isStronglySaturated &&
+          !isIntenseEmitter &&
+          r > g &&
+          g >= b &&
+          currMax >= 55 &&
+          currMax <= 215 &&
+          (r - g) >= 12 &&
+          (r - g) <= 95 &&
+          (g - b) >= 6 &&
+          (r - b) >= 22 &&
+          satCurr >= 0.16 &&
+          satCurr <= 0.65;
+
+        let accepted = false;
+        if (!isModerateSkinTone) {
+          if (ignoreStaticBg) {
+            const hasIntensityGain = addedLum >= minAddedLum && maxPosDelta >= minAddedLum;
+            const hasChromaticGain =
+              (addedChromaShift >= minAddedChroma || chromaDeltaMag >= minAddedChroma * 1.15) &&
+              maxPosDelta >= Math.max(10, Math.round(minAddedLum * 0.65));
+            accepted = hasIntensityGain || hasChromaticGain;
+          } else {
+            const isBrightSource = currMax >= threshold;
+            const isColoredSource = currChroma >= minAddedChroma && currMax >= Math.max(45, threshold - 50);
+            accepted = isBrightSource || isColoredSource;
+          }
         }
 
-        // Conserva el tono cromático real aportado y pondera su intensidad relativa
-        let addR = ignoreStaticBg ? posDR : r;
-        let addG = ignoreStaticBg ? posDG : g;
-        let addB = ignoreStaticBg ? posDB : b;
+        let instR = 0;
+        let instG = 0;
+        let instB = 0;
+        let instA = 0;
+        let instWeight = 0;
 
-        // Evita blanquear colores saturados: conserva proporción cromática real
-        const peakAdd = Math.max(addR, addG, addB);
-        if (peakAdd <= 0) continue;
+        if (accepted) {
+          const addR = ignoreStaticBg ? posDR : r;
+          const addG = ignoreStaticBg ? posDG : g;
+          const addB = ignoreStaticBg ? posDB : b;
+          const peakAdd = Math.max(addR, addG, addB);
 
-        const minAdd = Math.min(addR, addG, addB);
-        const satAdd = (peakAdd - minAdd) / peakAdd;
+          if (peakAdd > 0) {
+            const satAdd = (peakAdd - Math.min(addR, addG, addB)) / peakAdd;
+            const rawStrength = ignoreStaticBg
+              ? Math.max(addedLum / 160, chromaDeltaMag / 130, peakAdd / 220)
+              : currMax / 255;
+            const intensity = Math.max(0.25, Math.min(1.0, rawStrength));
+            const chromaBoost = satAdd > 0.25 ? 1.0 : 0.85;
 
-        // Intensidad normalizada [0..1] según el aporte real o el brillo del haz
-        const rawStrength = ignoreStaticBg
-          ? Math.max(addedLum / 160, chromaDeltaMag / 130, peakAdd / 220)
-          : currMax / 255;
-        const intensity = Math.max(0.25, Math.min(1.0, rawStrength));
+            instR = Math.min(255, Math.round(addR * (0.65 + 0.55 * intensity) * chromaBoost));
+            instG = Math.min(255, Math.round(addG * (0.65 + 0.55 * intensity) * chromaBoost));
+            instB = Math.min(255, Math.round(addB * (0.65 + 0.55 * intensity) * chromaBoost));
+            instA = Math.max(45, Math.min(255, Math.round(intensity * 245)));
+            instWeight = Math.max(1, peakAdd);
+          }
+        }
 
-        // Reconstruye el color manteniendo fidelidad de tono (sin saturar a blanco si hay croma)
-        const chromaBoost = satAdd > 0.25 ? 1.0 : 0.85;
-        const outR = Math.min(255, Math.round(addR * (0.65 + 0.55 * intensity) * chromaBoost));
-        const outG = Math.min(255, Math.round(addG * (0.65 + 0.55 * intensity) * chromaBoost));
-        const outB = Math.min(255, Math.round(addB * (0.65 + 0.55 * intensity) * chromaBoost));
+        // Retención anti-PWM (0.78) para evitar parpadeo en emisores modulados por ancho de pulso
+        const prevHR = pwmHoldBuffer[idx] * PWM_RETENTION;
+        const prevHG = pwmHoldBuffer[idx + 1] * PWM_RETENTION;
+        const prevHB = pwmHoldBuffer[idx + 2] * PWM_RETENTION;
+        const prevHA = pwmHoldBuffer[idx + 3] * PWM_RETENTION;
 
-        const alpha = Math.max(45, Math.min(255, Math.round(intensity * 245)));
+        const holdR = Math.max(instR, prevHR);
+        const holdG = Math.max(instG, prevHG);
+        const holdB = Math.max(instB, prevHB);
+        const holdA = Math.max(instA, prevHA);
+
+        pwmHoldBuffer[idx] = holdR;
+        pwmHoldBuffer[idx + 1] = holdG;
+        pwmHoldBuffer[idx + 2] = holdB;
+        pwmHoldBuffer[idx + 3] = holdA;
+
+        const outR = Math.min(255, Math.round(holdR));
+        const outG = Math.min(255, Math.round(holdG));
+        const outB = Math.min(255, Math.round(holdB));
+        const outA = Math.min(255, Math.round(holdA));
 
         emit[idx] = outR;
         emit[idx + 1] = outG;
         emit[idx + 2] = outB;
-        emit[idx + 3] = alpha;
+        emit[idx + 3] = outA;
 
-        const wLum = Math.max(1, peakAdd);
-        const x = p % w;
-        const y = (p / w) | 0;
-        sumX += x * wLum;
-        sumY += y * wLum;
-        sumR += outR * wLum;
-        sumG += outG * wLum;
-        sumB += outB * wLum;
-        sumWeight += wLum;
-        activeCount++;
+        const effectiveWeight = instWeight > 0 ? instWeight : Math.max(outR, outG, outB) * PWM_RETENTION;
+        if (outA >= 35 && effectiveWeight >= 8) {
+          const x = p % w;
+          const y = (p / w) | 0;
+          sumX += x * effectiveWeight;
+          sumY += y * effectiveWeight;
+          sumR += outR * effectiveWeight;
+          sumG += outG * effectiveWeight;
+          sumB += outB * effectiveWeight;
+          sumWeight += effectiveWeight;
+          activeCount++;
+        }
       }
 
       const persistence = Number(persistenceSlider.value);
