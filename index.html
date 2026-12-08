@@ -684,6 +684,18 @@
           <span class="switch-slider"></span>
         </label>
       </div>
+
+      <div class="slider-group">
+        <div class="slider-header">
+          <span>Guardar al capturar</span>
+          <span id="captureSaveModeVal" class="slider-value">Ambos</span>
+        </div>
+        <select id="captureSaveModeSelect" aria-label="Guardar foto, vídeo o ambos" style="width:100%;padding:9px 11px;border-radius:12px;border:1px solid var(--border);background:rgba(255,255,255,0.08);color:var(--text);font-size:13px;outline:none;">
+          <option value="both" selected style="background:#121520;color:#f5f7fc;">Foto y vídeo (Ambos)</option>
+          <option value="photo" style="background:#121520;color:#f5f7fc;">Solo foto</option>
+          <option value="video" style="background:#121520;color:#f5f7fc;">Solo vídeo</option>
+        </select>
+      </div>
     </aside>
 
     <main class="bottom-controls">
@@ -878,9 +890,25 @@
       exposureVal.textContent = `${sign}${ev.toFixed(1)} EV`;
     }
 
+    const captureSaveModeSelect = document.getElementById("captureSaveModeSelect");
+    const captureSaveModeVal = document.getElementById("captureSaveModeVal");
+
+    function updateCaptureSaveModeLabel() {
+      if (!captureSaveModeSelect || !captureSaveModeVal) return;
+      const mode = captureSaveModeSelect.value;
+      captureSaveModeVal.textContent =
+        mode === "photo" ? "Solo foto" : mode === "video" ? "Solo vídeo" : "Ambos";
+    }
+
+    if (captureSaveModeSelect) {
+      captureSaveModeSelect.addEventListener("change", updateCaptureSaveModeLabel);
+      updateCaptureSaveModeLabel();
+    }
+
     let hardwareExposureApplied = false;
 
     async function applyHardwareCameraExposure() {
+      hardwareExposureApplied = false;
       if (!videoStream) return;
       const track = videoStream.getVideoTracks()[0];
       if (!track || typeof track.getCapabilities !== "function" || typeof track.applyConstraints !== "function") {
@@ -888,15 +916,18 @@
       }
       try {
         const caps = track.getCapabilities();
-        const advanced = [];
         const isoValNum = Number(isoSlider.value);
         const evValNum = Number(exposureSlider.value);
+        const directConstraints = {};
+        const advItem = {};
 
         if (caps.exposureMode && Array.isArray(caps.exposureMode)) {
           if (caps.exposureMode.includes("manual") && Math.abs(evValNum) > 0.05) {
-            advanced.push({ exposureMode: "manual" });
+            directConstraints.exposureMode = "manual";
+            advItem.exposureMode = "manual";
           } else if (caps.exposureMode.includes("continuous")) {
-            advanced.push({ exposureMode: "continuous" });
+            directConstraints.exposureMode = "continuous";
+            advItem.exposureMode = "continuous";
           }
         }
 
@@ -904,17 +935,31 @@
           const minComp = caps.exposureCompensation.min;
           const maxComp = caps.exposureCompensation.max;
           const clampedComp = Math.max(minComp, Math.min(maxComp, evValNum));
-          advanced.push({ exposureCompensation: clampedComp });
+          directConstraints.exposureCompensation = clampedComp;
+          advItem.exposureCompensation = clampedComp;
         }
 
         if (caps.iso && typeof caps.iso.min === "number" && typeof caps.iso.max === "number") {
           const clampedIso = Math.max(caps.iso.min, Math.min(caps.iso.max, isoValNum));
-          advanced.push({ iso: clampedIso });
+          directConstraints.iso = clampedIso;
+          advItem.iso = clampedIso;
         }
 
-        if (advanced.length > 0) {
-          await track.applyConstraints({ advanced });
-          hardwareExposureApplied = true;
+        const hasAdv = Object.keys(advItem).length > 0;
+        const hasDirect = Object.keys(directConstraints).length > 0;
+        if (hasAdv || hasDirect) {
+          if (hasAdv) {
+            await track.applyConstraints({ advanced: [advItem] });
+          } else if (hasDirect) {
+            await track.applyConstraints(directConstraints);
+          }
+          const settings = typeof track.getSettings === "function" ? track.getSettings() : {};
+          if (
+            (typeof settings.exposureCompensation === "number" && Math.abs(settings.exposureCompensation - evValNum) < 0.35) ||
+            (typeof settings.iso === "number" && Math.abs(settings.iso - isoValNum) < 250)
+          ) {
+            hardwareExposureApplied = true;
+          }
         }
       } catch {
         hardwareExposureApplied = false;
@@ -926,18 +971,15 @@
       const ev = Number(exposureSlider.value);
       const isoFactor = iso / 400;
       const evFactor = Math.pow(2, ev);
-      // Si la cámara aplica compensación hardware parcial, moderamos el multiplicador digital para evitar saturación excesiva
-      const hwScale = hardwareExposureApplied ? 0.65 : 1.0;
       const rawGain = isoFactor * evFactor;
-      const effective = 1 + (rawGain - 1) * hwScale;
-      return Math.max(0.15, Math.min(8.0, effective));
+      return Math.max(0.15, Math.min(6.0, rawGain));
     }
 
     function getToneFilterString() {
       const gain = computeCameraGain();
       const iso = Number(isoSlider.value);
       const brightnessPct = Math.round(gain * 100);
-      const contrastBoost = iso > 800 ? Math.min(122, 100 + Math.round((iso - 800) / 150)) : 100;
+      const contrastBoost = iso > 800 ? Math.min(125, 100 + Math.round((iso - 800) / 140)) : 100;
       return `brightness(${brightnessPct}%) contrast(${contrastBoost}%)`;
     }
 
@@ -1538,6 +1580,22 @@
       outCtx.drawImage(videoEl, 0, 0, cw, ch);
       outCtx.filter = "none";
 
+      const gain = computeCameraGain();
+      if (Math.abs(gain - 1.0) >= 0.01) {
+        if (gain > 1.0) {
+          outCtx.globalCompositeOperation = "lighter";
+          const addAlpha = Math.min(0.85, (gain - 1.0) * 0.42);
+          outCtx.globalAlpha = addAlpha;
+          outCtx.drawImage(videoEl, 0, 0, cw, ch);
+          outCtx.globalAlpha = 1.0;
+        } else {
+          outCtx.globalCompositeOperation = "source-over";
+          const dimAlpha = Math.min(0.92, 1.0 - gain);
+          outCtx.fillStyle = `rgba(0, 0, 0, ${dimAlpha.toFixed(3)})`;
+          outCtx.fillRect(0, 0, cw, ch);
+        }
+      }
+
       if (isRecording) {
         processLightPaintingFrame();
         outCtx.globalCompositeOperation = "screen";
@@ -1656,18 +1714,29 @@
           }
         };
 
-        mediaRecorder.onstop = () => {
+        mediaRecorder.onstop = async () => {
           const finalMime = mediaRecorder.mimeType || currentExportMime || "video/webm";
           const ext = finalMime.includes("mp4") ? "mp4" : "webm";
           const blob = new Blob(recordedChunks, { type: finalMime });
+          const mode = captureSaveModeSelect ? captureSaveModeSelect.value : "both";
           if (blob.size > 0) {
+            const vidFilename = `lightpaint-${Date.now()}.${ext}`;
+            if (mode === "both" && !pendingPhotoBlobAfterVideo) {
+              const snapBlob = await capturePhotoBlob();
+              if (snapBlob) {
+                await saveMediaToGallery(snapBlob, `lightpaint-${Date.now()}.jpg`, "image/jpeg");
+              }
+            }
+            pendingPhotoBlobAfterVideo = null;
+            await saveMediaToGallery(blob, vidFilename, finalMime);
             openPreviewModal({
               type: "video",
               blob,
               mime: finalMime,
-              filename: `lightpaint-${Date.now()}.${ext}`
+              filename: vidFilename
             });
           } else {
+            pendingPhotoBlobAfterVideo = null;
             showToast("No se capturaron datos de vídeo");
           }
         };
@@ -1736,25 +1805,97 @@
       }
     });
 
-    photoBtn.addEventListener("click", () => {
+    let pendingPhotoBlobAfterVideo = null;
+
+    async function saveMediaToGallery(blob, filename, mime) {
+      if (!blob) return false;
+      try {
+        const file = new File([blob], filename, { type: mime });
+        if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+          await navigator.share({
+            files: [file],
+            title: "LightPaint Cam"
+          });
+          showToast("Guardado en galería");
+          return true;
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") return false;
+      }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2500);
+      showToast("Guardado en dispositivo");
+      return true;
+    }
+
+    function capturePhotoBlob() {
+      return new Promise((resolve) => {
+        if (outputCanvas.width === 0 || outputCanvas.height === 0) {
+          resolve(null);
+          return;
+        }
+        renderSingleFrame();
+        outputCanvas.toBlob(
+          (blob) => resolve(blob || null),
+          "image/jpeg",
+          0.94
+        );
+      });
+    }
+
+    photoBtn.addEventListener("click", async () => {
       if (outputCanvas.width === 0 || outputCanvas.height === 0) return;
+      const mode = captureSaveModeSelect ? captureSaveModeSelect.value : "both";
 
       flashOverlay.classList.add("active");
       setTimeout(() => flashOverlay.classList.remove("active"), 150);
 
-      outputCanvas.toBlob(
-        (blob) => {
-          if (!blob) return;
+      const photoBlob = await capturePhotoBlob();
+      if (!photoBlob) return;
+      const photoFilename = `lightpaint-${Date.now()}.jpg`;
+
+      if (mode === "photo") {
+        await saveMediaToGallery(photoBlob, photoFilename, "image/jpeg");
+        openPreviewModal({
+          type: "image",
+          blob: photoBlob,
+          mime: "image/jpeg",
+          filename: photoFilename
+        });
+        return;
+      }
+
+      if (mode === "both") {
+        await saveMediaToGallery(photoBlob, photoFilename, "image/jpeg");
+        if (!isRecording) {
+          pendingPhotoBlobAfterVideo = photoBlob;
+          await startRecording();
+          showToast("Foto guardada y grabación iniciada");
+        } else {
           openPreviewModal({
             type: "image",
-            blob,
+            blob: photoBlob,
             mime: "image/jpeg",
-            filename: `lightpaint-${Date.now()}.jpg`
+            filename: photoFilename
           });
-        },
-        "image/jpeg",
-        0.92
-      );
+        }
+        return;
+      }
+
+      // mode === "video"
+      if (!isRecording) {
+        await startRecording();
+        showToast("Modo vídeo: grabación iniciada");
+      } else {
+        stopRecording();
+      }
     });
 
     function openPreviewModal({ type, blob, mime, filename }) {
@@ -1818,22 +1959,14 @@
 
     shareSaveBtn.addEventListener("click", async () => {
       if (!currentPreviewBlob) return;
-      try {
-        const file = new File([currentPreviewBlob], currentPreviewFilename, {
-          type: currentPreviewMime
-        });
-        if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
-          await navigator.share({
-            files: [file],
-            title: "LightPaint Cam"
-          });
-          showToast("Compartido / Guardado");
-          return;
-        }
-      } catch (err) {
-        if (err && err.name === "AbortError") return;
+      const saved = await saveMediaToGallery(
+        currentPreviewBlob,
+        currentPreviewFilename,
+        currentPreviewMime
+      );
+      if (!saved) {
+        triggerDirectDownload();
       }
-      triggerDirectDownload();
     });
 
     downloadFallbackBtn.addEventListener("click", triggerDirectDownload);
