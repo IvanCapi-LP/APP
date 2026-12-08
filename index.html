@@ -1172,7 +1172,8 @@
       const srcImg = procCtx.getImageData(0, 0, w, h);
       const src = srcImg.data;
 
-      // Guarda el primer fotograma de la grabación como referencia base para no sumar luces ya presentes.
+      // Captura el primer fotograma como referencia fija para no aumentar luces ya existentes
+      // ni alterar la exposición de fondo.
       if (!baselineFrame || baselineFrame.length !== src.length) {
         baselineFrame = new Uint8ClampedArray(src);
         prevCentroids = [];
@@ -1197,10 +1198,10 @@
       let sumWeight = 0;
       let activeCount = 0;
 
-      // Sensibilidad proporcional al ajuste de umbral (40..245)
-      const normThresh = Math.max(0.05, Math.min(0.85, (threshold - 30) / 220));
-      const minAddedLum = Math.max(12, Math.round(normThresh * 95));
-      const minAddedChroma = Math.max(14, Math.round(normThresh * 65));
+      // Umbral estricto orientado a altas luces nuevas añadidas sobre la referencia inicial
+      const highlightFloor = Math.max(155, threshold);
+      const minAddedLum = Math.max(24, Math.round(((threshold - 30) / 220) * 85) + 18);
+      const minAddedChroma = Math.max(18, Math.round(((threshold - 30) / 220) * 60) + 14);
 
       for (let p = 0, idx = 0; p < pixelCount; p++, idx += 4) {
         const r = src[idx];
@@ -1211,7 +1212,7 @@
         const bG = baselineFrame[idx + 1];
         const bB = baselineFrame[idx + 2];
 
-        // Aporte cromático y de intensidad respecto al primer fotograma
+        // Diferencia respecto al primer fotograma (exposición de fondo fija)
         const dR = r - bR;
         const dG = g - bG;
         const dB = b - bB;
@@ -1219,53 +1220,77 @@
         const posDR = Math.max(0, dR);
         const posDG = Math.max(0, dG);
         const posDB = Math.max(0, dB);
-
         const maxPosDelta = Math.max(posDR, posDG, posDB);
+
         const lumCurr = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         const lumBase = 0.2126 * bR + 0.7152 * bG + 0.0722 * bB;
         const addedLum = lumCurr - lumBase;
 
-        // Cambio cromático añadido respecto al primer fotograma (tono y saturación nuevos)
-        const baseChroma = Math.max(bR, bG, bB) - Math.min(bR, bG, bB);
+        const baseMax = Math.max(bR, bG, bB);
+        const baseMin = Math.min(bR, bG, bB);
+        const baseChroma = baseMax - baseMin;
+
         const currMax = Math.max(r, g, b);
         const currMin = Math.min(r, g, b);
         const currChroma = currMax - currMin;
         const satCurr = currMax > 0 ? currChroma / currMax : 0;
 
-        const chromaDeltaMag = Math.hypot(dR - (dR + dG + dB) / 3, dG - (dR + dG + dB) / 3, dB - (dR + dG + dB) / 3);
-        const addedChromaShift = Math.max(0, currChroma - baseChroma);
-
-        // Filtro anti-piel calibrado: excluye únicamente tonos de piel moderados y superficies apagadas,
-        // dejando pasar siempre luces intensas o fuertemente saturadas.
-        const isStronglySaturated = satCurr >= 0.62 && currChroma >= 65;
-        const isIntenseEmitter = currMax >= Math.max(210, threshold + 55) || addedLum >= 120;
-        const isModerateSkinTone =
-          !isStronglySaturated &&
-          !isIntenseEmitter &&
+        // Filtro amplio de tonos de piel y luz reflejada en piel para ignorarlos siempre
+        const isSkinHue =
           r > g &&
+          g > b &&
+          (r - g) >= 8 &&
+          (r - g) <= 135 &&
+          (g - b) >= 4 &&
+          (r - b) >= 15 &&
+          satCurr >= 0.08 &&
+          satCurr <= 0.78 &&
+          currMax >= 35 &&
+          currMax <= 248;
+
+        // También descarta reflejos cálidos/anaranjados suaves sobre piel o superficies cercanas al tono piel
+        const isSkinReflection =
+          r >= g &&
           g >= b &&
-          currMax >= 55 &&
-          currMax <= 215 &&
-          (r - g) >= 12 &&
-          (r - g) <= 95 &&
-          (g - b) >= 6 &&
-          (r - b) >= 22 &&
-          satCurr >= 0.16 &&
-          satCurr <= 0.65;
+          (r - b) >= 12 &&
+          (r - g) <= 145 &&
+          currMax < 245 &&
+          satCurr < 0.82;
+
+        if (isSkinHue || isSkinReflection) {
+          pwmHoldBuffer[idx] *= PWM_RETENTION * 0.5;
+          pwmHoldBuffer[idx + 1] *= PWM_RETENTION * 0.5;
+          pwmHoldBuffer[idx + 2] *= PWM_RETENTION * 0.5;
+          pwmHoldBuffer[idx + 3] *= PWM_RETENTION * 0.5;
+          continue;
+        }
+
+        // Solo se consideran luces ya captadas en el primer fotograma si superan con claridad el umbral de alta luz
+        const baseAlreadyHigh = baseMax >= highlightFloor || lumBase >= highlightFloor;
+        const addedChromaShift = Math.max(0, currChroma - baseChroma);
+        const chromaDeltaMag = Math.hypot(
+          dR - (dR + dG + dB) / 3,
+          dG - (dR + dG + dB) / 3,
+          dB - (dR + dG + dB) / 3
+        );
+
+        // Debe ser una alta luz real y nueva/añadida respecto al fotograma inicial
+        const isHighLightPixel = currMax >= highlightFloor || lumCurr >= highlightFloor;
+        const hasNewHighlightGain =
+          addedLum >= minAddedLum &&
+          maxPosDelta >= minAddedLum &&
+          (currMax - baseMax) >= Math.max(14, Math.round(minAddedLum * 0.7));
+
+        const hasNewChromaticHighlight =
+          (addedChromaShift >= minAddedChroma || chromaDeltaMag >= minAddedChroma * 1.15) &&
+          maxPosDelta >= Math.max(14, Math.round(minAddedLum * 0.7)) &&
+          currMax >= Math.max(125, highlightFloor - 35);
 
         let accepted = false;
-        if (!isModerateSkinTone) {
-          if (ignoreStaticBg) {
-            const hasIntensityGain = addedLum >= minAddedLum && maxPosDelta >= minAddedLum;
-            const hasChromaticGain =
-              (addedChromaShift >= minAddedChroma || chromaDeltaMag >= minAddedChroma * 1.15) &&
-              maxPosDelta >= Math.max(10, Math.round(minAddedLum * 0.65));
-            accepted = hasIntensityGain || hasChromaticGain;
-          } else {
-            const isBrightSource = currMax >= threshold;
-            const isColoredSource = currChroma >= minAddedChroma && currMax >= Math.max(45, threshold - 50);
-            accepted = isBrightSource || isColoredSource;
-          }
+        if (isHighLightPixel && (hasNewHighlightGain || hasNewChromaticHighlight)) {
+          accepted = !ignoreStaticBg || !baseAlreadyHigh || (currMax - baseMax) >= 24;
+        } else if (hasNewChromaticHighlight && currMax >= 145) {
+          accepted = true;
         }
 
         let instR = 0;
@@ -1275,37 +1300,38 @@
         let instWeight = 0;
 
         if (accepted) {
-          const addR = ignoreStaticBg ? posDR : r;
-          const addG = ignoreStaticBg ? posDG : g;
-          const addB = ignoreStaticBg ? posDB : b;
+          // Aislamiento de la alta luz añadida sin aumentar la exposición base
+          const addR = Math.max(0, r - Math.min(bR, r));
+          const addG = Math.max(0, g - Math.min(bG, g));
+          const addB = Math.max(0, b - Math.min(bB, b));
+
+          // Si el emisor tiene croma claro, conserva su color; si es alta luz blanca/neutra, conserva su intensidad
           const peakAdd = Math.max(addR, addG, addB);
+          const srcPeak = Math.max(r, g, b);
+          const effectiveR = peakAdd >= 18 ? addR : Math.max(0, r - baseMax * 0.75);
+          const effectiveG = peakAdd >= 18 ? addG : Math.max(0, g - baseMax * 0.75);
+          const effectiveB = peakAdd >= 18 ? addB : Math.max(0, b - baseMax * 0.75);
 
-          if (peakAdd > 0) {
-            const satAdd = (peakAdd - Math.min(addR, addG, addB)) / peakAdd;
-            const rawStrength = ignoreStaticBg
-              ? Math.max(addedLum / 160, chromaDeltaMag / 130, peakAdd / 220)
-              : currMax / 255;
-            const intensity = Math.max(0.25, Math.min(1.0, rawStrength));
-            const chromaBoost = satAdd > 0.25 ? 1.0 : 0.85;
+          const effPeak = Math.max(effectiveR, effectiveG, effectiveB);
+          if (effPeak > 0) {
+            const normGain = Math.max(0.25, Math.min(1.0, Math.max(addedLum / 120, effPeak / 200, srcPeak / 255)));
+            const effMin = Math.min(effectiveR, effectiveG, effectiveB);
+            const effSat = effPeak > 0 ? (effPeak - effMin) / effPeak : 0;
+            const colorScale = effSat > 0.25 ? 1.05 : 0.92;
 
-            instR = Math.min(255, Math.round(addR * (0.65 + 0.55 * intensity) * chromaBoost));
-            instG = Math.min(255, Math.round(addG * (0.65 + 0.55 * intensity) * chromaBoost));
-            instB = Math.min(255, Math.round(addB * (0.65 + 0.55 * intensity) * chromaBoost));
-            instA = Math.max(45, Math.min(255, Math.round(intensity * 245)));
-            instWeight = Math.max(1, peakAdd);
+            instR = Math.min(255, Math.round(effectiveR * (0.7 + 0.5 * normGain) * colorScale));
+            instG = Math.min(255, Math.round(effectiveG * (0.7 + 0.5 * normGain) * colorScale));
+            instB = Math.min(255, Math.round(effectiveB * (0.7 + 0.5 * normGain) * colorScale));
+            instA = Math.max(55, Math.min(255, Math.round(normGain * 245)));
+            instWeight = Math.max(1, effPeak);
           }
         }
 
-        // Retención anti-PWM (0.78) para evitar parpadeo en emisores modulados por ancho de pulso
-        const prevHR = pwmHoldBuffer[idx] * PWM_RETENTION;
-        const prevHG = pwmHoldBuffer[idx + 1] * PWM_RETENTION;
-        const prevHB = pwmHoldBuffer[idx + 2] * PWM_RETENTION;
-        const prevHA = pwmHoldBuffer[idx + 3] * PWM_RETENTION;
-
-        const holdR = Math.max(instR, prevHR);
-        const holdG = Math.max(instG, prevHG);
-        const holdB = Math.max(instB, prevHB);
-        const holdA = Math.max(instA, prevHA);
+        // Retención anti-PWM (0.78) para evitar cortes en fuentes pulsadas
+        const holdR = Math.max(instR, pwmHoldBuffer[idx] * PWM_RETENTION);
+        const holdG = Math.max(instG, pwmHoldBuffer[idx + 1] * PWM_RETENTION);
+        const holdB = Math.max(instB, pwmHoldBuffer[idx + 2] * PWM_RETENTION);
+        const holdA = Math.max(instA, pwmHoldBuffer[idx + 3] * PWM_RETENTION);
 
         pwmHoldBuffer[idx] = holdR;
         pwmHoldBuffer[idx + 1] = holdG;
@@ -1323,7 +1349,7 @@
         emit[idx + 3] = outA;
 
         const effectiveWeight = instWeight > 0 ? instWeight : Math.max(outR, outG, outB) * PWM_RETENTION;
-        if (outA >= 35 && effectiveWeight >= 8) {
+        if (outA >= 40 && effectiveWeight >= 10) {
           const x = p % w;
           const y = (p / w) | 0;
           sumX += x * effectiveWeight;
@@ -1387,7 +1413,7 @@
 
           if (isRecording) {
             processLightPaintingFrame();
-            outCtx.globalCompositeOperation = "lighten";
+            outCtx.globalCompositeOperation = "screen";
             outCtx.drawImage(strokeCanvas, 0, 0, cw, ch);
           }
           outCtx.restore();
