@@ -684,6 +684,18 @@
           <span class="switch-slider"></span>
         </label>
       </div>
+
+      <div class="slider-group">
+        <div class="slider-header">
+          <span>Guardar al capturar</span>
+          <span id="captureSaveModeVal" class="slider-value">Ambos</span>
+        </div>
+        <select id="captureSaveModeSelect" aria-label="Guardar foto, vídeo o ambos" style="width:100%;padding:9px 11px;border-radius:12px;border:1px solid var(--border);background:rgba(255,255,255,0.08);color:var(--text);font-size:13px;outline:none;">
+          <option value="both" selected style="background:#121520;color:#f5f7fc;">Foto y vídeo (Ambos)</option>
+          <option value="photo" style="background:#121520;color:#f5f7fc;">Solo foto</option>
+          <option value="video" style="background:#121520;color:#f5f7fc;">Solo vídeo</option>
+        </select>
+      </div>
     </aside>
 
     <main class="bottom-controls">
@@ -738,9 +750,9 @@
           <button id="closeModalBtn" class="close-btn" type="button" aria-label="Cerrar">&times;</button>
         </div>
         <div id="modalMedia" class="modal-media"></div>
-        <div class="modal-actions">
-          <button id="shareSaveBtn" class="share-btn" type="button">Guardar / Compartir</button>
-          <button id="downloadFallbackBtn" class="secondary-btn" type="button">Descargar</button>
+        <div id="modalActions" class="modal-actions">
+          <button id="shareSaveBtn" class="share-btn" type="button">Guardar en galería</button>
+          <button id="downloadFallbackBtn" class="secondary-btn" type="button">Descargar vídeo</button>
         </div>
       </div>
     </div>
@@ -878,9 +890,25 @@
       exposureVal.textContent = `${sign}${ev.toFixed(1)} EV`;
     }
 
+    const captureSaveModeSelect = document.getElementById("captureSaveModeSelect");
+    const captureSaveModeVal = document.getElementById("captureSaveModeVal");
+
+    function updateCaptureSaveModeLabel() {
+      if (!captureSaveModeSelect || !captureSaveModeVal) return;
+      const mode = captureSaveModeSelect.value;
+      captureSaveModeVal.textContent =
+        mode === "photo" ? "Solo foto" : mode === "video" ? "Solo vídeo" : "Ambos";
+    }
+
+    if (captureSaveModeSelect) {
+      captureSaveModeSelect.addEventListener("change", updateCaptureSaveModeLabel);
+      updateCaptureSaveModeLabel();
+    }
+
     let hardwareExposureApplied = false;
 
     async function applyHardwareCameraExposure() {
+      hardwareExposureApplied = false;
       if (!videoStream) return;
       const track = videoStream.getVideoTracks()[0];
       if (!track || typeof track.getCapabilities !== "function" || typeof track.applyConstraints !== "function") {
@@ -888,15 +916,18 @@
       }
       try {
         const caps = track.getCapabilities();
-        const advanced = [];
         const isoValNum = Number(isoSlider.value);
         const evValNum = Number(exposureSlider.value);
+        const directConstraints = {};
+        const advItem = {};
 
         if (caps.exposureMode && Array.isArray(caps.exposureMode)) {
           if (caps.exposureMode.includes("manual") && Math.abs(evValNum) > 0.05) {
-            advanced.push({ exposureMode: "manual" });
+            directConstraints.exposureMode = "manual";
+            advItem.exposureMode = "manual";
           } else if (caps.exposureMode.includes("continuous")) {
-            advanced.push({ exposureMode: "continuous" });
+            directConstraints.exposureMode = "continuous";
+            advItem.exposureMode = "continuous";
           }
         }
 
@@ -904,17 +935,31 @@
           const minComp = caps.exposureCompensation.min;
           const maxComp = caps.exposureCompensation.max;
           const clampedComp = Math.max(minComp, Math.min(maxComp, evValNum));
-          advanced.push({ exposureCompensation: clampedComp });
+          directConstraints.exposureCompensation = clampedComp;
+          advItem.exposureCompensation = clampedComp;
         }
 
         if (caps.iso && typeof caps.iso.min === "number" && typeof caps.iso.max === "number") {
           const clampedIso = Math.max(caps.iso.min, Math.min(caps.iso.max, isoValNum));
-          advanced.push({ iso: clampedIso });
+          directConstraints.iso = clampedIso;
+          advItem.iso = clampedIso;
         }
 
-        if (advanced.length > 0) {
-          await track.applyConstraints({ advanced });
-          hardwareExposureApplied = true;
+        const hasAdv = Object.keys(advItem).length > 0;
+        const hasDirect = Object.keys(directConstraints).length > 0;
+        if (hasAdv || hasDirect) {
+          if (hasAdv) {
+            await track.applyConstraints({ advanced: [advItem] });
+          } else if (hasDirect) {
+            await track.applyConstraints(directConstraints);
+          }
+          const settings = typeof track.getSettings === "function" ? track.getSettings() : {};
+          if (
+            (typeof settings.exposureCompensation === "number" && Math.abs(settings.exposureCompensation - evValNum) < 0.35) ||
+            (typeof settings.iso === "number" && Math.abs(settings.iso - isoValNum) < 250)
+          ) {
+            hardwareExposureApplied = true;
+          }
         }
       } catch {
         hardwareExposureApplied = false;
@@ -922,23 +967,26 @@
     }
 
     function computeCameraGain() {
-      const iso = Number(isoSlider.value);
-      const ev = Number(exposureSlider.value);
-      const isoFactor = iso / 400;
-      const evFactor = Math.pow(2, ev);
-      // Si la cámara aplica compensación hardware parcial, moderamos el multiplicador digital para evitar saturación excesiva
-      const hwScale = hardwareExposureApplied ? 0.65 : 1.0;
-      const rawGain = isoFactor * evFactor;
-      const effective = 1 + (rawGain - 1) * hwScale;
-      return Math.max(0.15, Math.min(8.0, effective));
+      const iso = Number(isoSlider.value); // 100 .. 3200 (neutro 400)
+      const ev = Number(exposureSlider.value); // -2.0 .. +2.0 (neutro 0.0)
+      // Mapeo continuo en pasos de parada (stops) para que cada tramo del recorrido tenga efecto visible
+      const isoStops = Math.log2(iso / 400); // -2.0 stops en 100 .. +3.0 stops en 3200
+      const totalStops = isoStops + ev; // -4.0 stops .. +5.0 stops
+      const gain = Math.pow(1.68, totalStops); // ~0.125 en extremo mínimo -> ~13.4 en extremo máximo
+      return Math.max(0.1, Math.min(14.0, gain));
     }
 
     function getToneFilterString() {
       const gain = computeCameraGain();
       const iso = Number(isoSlider.value);
-      const brightnessPct = Math.round(gain * 100);
-      const contrastBoost = iso > 800 ? Math.min(122, 100 + Math.round((iso - 800) / 150)) : 100;
-      return `brightness(${brightnessPct}%) contrast(${contrastBoost}%)`;
+      // En CSS filter repartimos la ganancia con compresión suave en altas luces para conservar recorrido hasta el máximo
+      const effectiveBrightness = gain <= 1.0
+        ? gain
+        : 1.0 + Math.log2(gain) * 0.62;
+      const brightnessPct = Math.round(effectiveBrightness * 100);
+      const isoNorm = (iso - 100) / 3100; // 0 .. 1 en todo el recorrido de ISO
+      const contrastPct = Math.round(94 + isoNorm * 28); // 94% en ISO 100 -> 122% en ISO 3200
+      return `brightness(${brightnessPct}%) contrast(${contrastPct}%)`;
     }
 
     function applyToneToContext(ctx) {
@@ -1224,32 +1272,81 @@
       }
     });
 
-    function drawInterpolatedBridges(ctx, currCentroids, scaleX, scaleY) {
-      if (!prevCentroids.length || !currCentroids.length) {
-        prevCentroids = currCentroids;
+    function extractLocalLightClusters(emitData, w, h) {
+      const gridStep = 6;
+      const cols = Math.ceil(w / gridStep);
+      const rows = Math.ceil(h / gridStep);
+      const cellSums = new Float64Array(cols * rows * 6); // xSum, ySum, rSum, gSum, bSum, weightSum
+
+      for (let y = 0; y < h; y++) {
+        const gy = (y / gridStep) | 0;
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+          const idx = (rowOff + x) * 4;
+          const a = emitData[idx + 3];
+          if (a < 45) continue;
+          const r = emitData[idx];
+          const g = emitData[idx + 1];
+          const b = emitData[idx + 2];
+          const weight = Math.max(r, g, b, a * 0.5);
+          if (weight < 12) continue;
+
+          const gx = (x / gridStep) | 0;
+          const cIdx = (gy * cols + gx) * 6;
+          cellSums[cIdx] += x * weight;
+          cellSums[cIdx + 1] += y * weight;
+          cellSums[cIdx + 2] += r * weight;
+          cellSums[cIdx + 3] += g * weight;
+          cellSums[cIdx + 4] += b * weight;
+          cellSums[cIdx + 5] += weight;
+        }
+      }
+
+      const points = [];
+      for (let gy = 0; gy < rows; gy++) {
+        for (let gx = 0; gx < cols; gx++) {
+          const cIdx = (gy * cols + gx) * 6;
+          const wSum = cellSums[cIdx + 5];
+          if (wSum <= 0) continue;
+          points.push({
+            x: cellSums[cIdx] / wSum,
+            y: cellSums[cIdx + 1] / wSum,
+            r: Math.min(255, Math.round(cellSums[cIdx + 2] / wSum)),
+            g: Math.min(255, Math.round(cellSums[cIdx + 3] / wSum)),
+            b: Math.min(255, Math.round(cellSums[cIdx + 4] / wSum)),
+            radius: Math.max(2.2, Math.min(8.5, Math.sqrt(wSum / 260)))
+          });
+        }
+      }
+      return points;
+    }
+
+    function drawInterpolatedBridges(ctx, currPoints, scaleX, scaleY) {
+      if (!prevCentroids.length || !currPoints.length) {
+        prevCentroids = currPoints;
         return;
       }
 
-      const maxLinkDist = Math.max(procCanvas.width, procCanvas.height) * 0.55;
+      // Enlace estricto de corto alcance para que la traza siga exactamente el punto aportado
+      // y nunca salte hacia otra zona ni promedie focos distantes.
+      const maxLocalLinkDist = Math.max(12, Math.min(procCanvas.width, procCanvas.height) * 0.14);
 
-      for (let i = 0; i < currCentroids.length; i++) {
-        const c = currCentroids[i];
+      for (let i = 0; i < currPoints.length; i++) {
+        const c = currPoints[i];
         let bestPrev = null;
-        let bestDist = maxLinkDist;
+        let bestDist = maxLocalLinkDist;
 
         for (let j = 0; j < prevCentroids.length; j++) {
           const p = prevCentroids[j];
-          const dx = c.x - p.x;
-          const dy = c.y - p.y;
-          const dist = Math.hypot(dx, dy);
-          if (dist > 0.25 && dist < bestDist) {
+          const dist = Math.hypot(c.x - p.x, c.y - p.y);
+          if (dist > 0.35 && dist < bestDist) {
             bestDist = dist;
             bestPrev = p;
           }
         }
 
         if (bestPrev) {
-          const steps = Math.max(2, Math.min(14, Math.ceil(bestDist / 4)));
+          const steps = Math.max(2, Math.min(10, Math.ceil(bestDist / 3)));
           ctx.save();
           ctx.globalCompositeOperation = "lighter";
           ctx.lineCap = "round";
@@ -1266,8 +1363,8 @@
             const ib = Math.round(bestPrev.b + (c.b - bestPrev.b) * t);
             const iRad = bestPrev.radius + (c.radius - bestPrev.radius) * t;
 
-            ctx.strokeStyle = `rgba(${ir}, ${ig}, ${ib}, 0.92)`;
-            ctx.lineWidth = Math.max(5, Math.min(28, iRad * 2.4 * ((scaleX + scaleY) * 0.5)));
+            ctx.strokeStyle = `rgba(${ir}, ${ig}, ${ib}, 0.88)`;
+            ctx.lineWidth = Math.max(3, Math.min(16, iRad * 1.8 * ((scaleX + scaleY) * 0.5)));
             ctx.beginPath();
             ctx.moveTo(px, py);
             ctx.lineTo(ix, iy);
@@ -1278,7 +1375,7 @@
         }
       }
 
-      prevCentroids = currCentroids;
+      prevCentroids = currPoints;
     }
 
     function processLightPaintingFrame() {
@@ -1316,18 +1413,13 @@
       const emitImg = frameEmitCtx.createImageData(w, h);
       const emit = emitImg.data;
 
-      let sumX = 0;
-      let sumY = 0;
-      let sumR = 0;
-      let sumG = 0;
-      let sumB = 0;
-      let sumWeight = 0;
       let activeCount = 0;
 
-      // Umbral estricto orientado a altas luces nuevas añadidas sobre la referencia inicial
-      const highlightFloor = Math.max(155, threshold);
-      const minAddedLum = Math.max(24, Math.round(((threshold - 30) / 220) * 85) + 18);
-      const minAddedChroma = Math.max(18, Math.round(((threshold - 30) / 220) * 60) + 14);
+      // Mapeo continuo en todo el recorrido del deslizador [40..245]
+      const tNorm = Math.max(0, Math.min(1, (threshold - 40) / 205));
+      const highlightFloor = Math.round(45 + tNorm * 202); // 45 en min (40) -> 247 en max (245)
+      const minAddedLum = Math.round(6 + Math.pow(tNorm, 1.25) * 115); // 6 en min -> 121 en max
+      const minAddedChroma = Math.round(5 + Math.pow(tNorm, 1.2) * 85); // 5 en min -> 90 en max
 
       for (let p = 0, idx = 0; p < pixelCount; p++, idx += 4) {
         const r = src[idx];
@@ -1407,15 +1499,19 @@
           maxPosDelta >= minAddedLum &&
           (currMax - baseMax) >= Math.max(14, Math.round(minAddedLum * 0.7));
 
+        const minDeltaGate = Math.max(5, Math.round(minAddedLum * 0.65));
+        const chromaFloor = Math.max(35, highlightFloor - 25);
+
         const hasNewChromaticHighlight =
-          (addedChromaShift >= minAddedChroma || chromaDeltaMag >= minAddedChroma * 1.15) &&
-          maxPosDelta >= Math.max(14, Math.round(minAddedLum * 0.7)) &&
-          currMax >= Math.max(125, highlightFloor - 35);
+          (addedChromaShift >= minAddedChroma || chromaDeltaMag >= minAddedChroma * 1.1) &&
+          maxPosDelta >= minDeltaGate &&
+          currMax >= chromaFloor;
 
         let accepted = false;
         if (isHighLightPixel && (hasNewHighlightGain || hasNewChromaticHighlight)) {
-          accepted = !ignoreStaticBg || !baseAlreadyHigh || (currMax - baseMax) >= 24;
-        } else if (hasNewChromaticHighlight && currMax >= 145) {
+          const staticMargin = Math.max(8, Math.round(minAddedLum * 0.45));
+          accepted = !ignoreStaticBg || !baseAlreadyHigh || (currMax - baseMax) >= staticMargin;
+        } else if (hasNewChromaticHighlight) {
           accepted = true;
         }
 
@@ -1423,15 +1519,13 @@
         let instG = 0;
         let instB = 0;
         let instA = 0;
-        let instWeight = 0;
 
         if (accepted) {
-          // Aislamiento de la alta luz añadida sin aumentar la exposición base
+          // Aislamiento exacto de la luz aportada en el píxel correspondiente
           const addR = Math.max(0, r - Math.min(bR, r));
           const addG = Math.max(0, g - Math.min(bG, g));
           const addB = Math.max(0, b - Math.min(bB, b));
 
-          // Si el emisor tiene croma claro, conserva su color; si es alta luz blanca/neutra, conserva su intensidad
           const peakAdd = Math.max(addR, addG, addB);
           const srcPeak = Math.max(r, g, b);
           const effectiveR = peakAdd >= 18 ? addR : Math.max(0, r - baseMax * 0.75);
@@ -1449,11 +1543,10 @@
             instG = Math.min(255, Math.round(effectiveG * (0.7 + 0.5 * normGain) * colorScale));
             instB = Math.min(255, Math.round(effectiveB * (0.7 + 0.5 * normGain) * colorScale));
             instA = Math.max(55, Math.min(255, Math.round(normGain * 245)));
-            instWeight = Math.max(1, effPeak);
           }
         }
 
-        // Retención anti-PWM (0.78) para evitar cortes en fuentes pulsadas
+        // Retención anti-PWM (0.78) por píxel para evitar desplazamientos espaciales
         const holdR = Math.max(instR, pwmHoldBuffer[idx] * PWM_RETENTION);
         const holdG = Math.max(instG, pwmHoldBuffer[idx + 1] * PWM_RETENTION);
         const holdB = Math.max(instB, pwmHoldBuffer[idx + 2] * PWM_RETENTION);
@@ -1474,23 +1567,15 @@
         emit[idx + 2] = outB;
         emit[idx + 3] = outA;
 
-        const effectiveWeight = instWeight > 0 ? instWeight : Math.max(outR, outG, outB) * PWM_RETENTION;
-        if (outA >= 40 && effectiveWeight >= 10) {
-          const x = p % w;
-          const y = (p / w) | 0;
-          sumX += x * effectiveWeight;
-          sumY += y * effectiveWeight;
-          sumR += outR * effectiveWeight;
-          sumG += outG * effectiveWeight;
-          sumB += outB * effectiveWeight;
-          sumWeight += effectiveWeight;
+        if (outA >= 45 && Math.max(outR, outG, outB) >= 12) {
           activeCount++;
         }
       }
 
       const persistence = Number(persistenceSlider.value);
       if (persistence < 100) {
-        const fadeStep = ((100 - persistence) / 100) * 0.12;
+        const normDecay = (100 - persistence) / 100; // 0.01 en 99% -> 1.00 en 0%
+        const fadeStep = Math.min(0.75, 0.008 + Math.pow(normDecay, 1.65) * 0.68);
         strokeCtx.save();
         strokeCtx.globalCompositeOperation = "destination-out";
         strokeCtx.fillStyle = `rgba(0, 0, 0, ${fadeStep.toFixed(4)})`;
@@ -1498,7 +1583,7 @@
         strokeCtx.restore();
       }
 
-      if (activeCount > 0 && activeCount <= pixelCount * 0.75 && sumWeight > 0) {
+      if (activeCount > 0 && activeCount <= pixelCount * 0.75) {
         frameEmitCtx.putImageData(emitImg, 0, 0);
 
         strokeCtx.save();
@@ -1506,18 +1591,8 @@
         strokeCtx.drawImage(frameEmitCanvas, 0, 0, outW, outH);
         strokeCtx.restore();
 
-        const cx = sumX / sumWeight;
-        const cy = sumY / sumWeight;
-        const avgR = Math.min(255, Math.round(sumR / sumWeight));
-        const avgG = Math.min(255, Math.round(sumG / sumWeight));
-        const avgB = Math.min(255, Math.round(sumB / sumWeight));
-        const approxRadius = Math.max(2.5, Math.min(16, Math.sqrt(activeCount / Math.PI)));
-        drawInterpolatedBridges(
-          strokeCtx,
-          [{ x: cx, y: cy, r: avgR, g: avgG, b: avgB, radius: approxRadius }],
-          scaleX,
-          scaleY
-        );
+        const localPoints = extractLocalLightClusters(emit, w, h);
+        drawInterpolatedBridges(strokeCtx, localPoints, scaleX, scaleY);
       } else {
         prevCentroids = [];
       }
@@ -1537,6 +1612,29 @@
       outCtx.filter = getToneFilterString();
       outCtx.drawImage(videoEl, 0, 0, cw, ch);
       outCtx.filter = "none";
+
+      const gain = computeCameraGain();
+      if (Math.abs(gain - 1.0) >= 0.005) {
+        if (gain > 1.0) {
+          // Progresión continua en todo el tramo positivo (stops 0 -> +5) sin saturar a mitad del recorrido
+          const posStops = Math.log2(gain); // 0 .. ~3.8
+          const normPos = Math.min(1.0, posStops / 3.8);
+          const passes = normPos > 0.55 ? 2 : 1;
+          const totalLift = Math.pow(normPos, 0.85) * 1.35;
+          outCtx.globalCompositeOperation = "screen";
+          for (let p = 0; p < passes; p++) {
+            outCtx.globalAlpha = Math.min(0.92, totalLift / passes);
+            outCtx.drawImage(videoEl, 0, 0, cw, ch);
+          }
+          outCtx.globalAlpha = 1.0;
+        } else {
+          // Progresión continua en todo el tramo negativo (stops 0 -> -4) hasta oscurecimiento profundo
+          outCtx.globalCompositeOperation = "source-over";
+          const dimAlpha = Math.min(0.94, Math.pow(1.0 - gain, 0.85));
+          outCtx.fillStyle = `rgba(0, 0, 0, ${dimAlpha.toFixed(3)})`;
+          outCtx.fillRect(0, 0, cw, ch);
+        }
+      }
 
       if (isRecording) {
         processLightPaintingFrame();
@@ -1656,18 +1754,29 @@
           }
         };
 
-        mediaRecorder.onstop = () => {
+        mediaRecorder.onstop = async () => {
           const finalMime = mediaRecorder.mimeType || currentExportMime || "video/webm";
           const ext = finalMime.includes("mp4") ? "mp4" : "webm";
           const blob = new Blob(recordedChunks, { type: finalMime });
+          const mode = captureSaveModeSelect ? captureSaveModeSelect.value : "both";
           if (blob.size > 0) {
+            const vidFilename = `lightpaint-${Date.now()}.${ext}`;
+            if (mode === "both" && !pendingPhotoBlobAfterVideo) {
+              const snapBlob = await capturePhotoBlob();
+              if (snapBlob) {
+                await saveMediaToGallery(snapBlob, `lightpaint-${Date.now()}.jpg`, "image/jpeg");
+              }
+            }
+            pendingPhotoBlobAfterVideo = null;
+            await saveMediaToGallery(blob, vidFilename, finalMime);
             openPreviewModal({
               type: "video",
               blob,
               mime: finalMime,
-              filename: `lightpaint-${Date.now()}.${ext}`
+              filename: vidFilename
             });
           } else {
+            pendingPhotoBlobAfterVideo = null;
             showToast("No se capturaron datos de vídeo");
           }
         };
@@ -1736,25 +1845,97 @@
       }
     });
 
-    photoBtn.addEventListener("click", () => {
+    let pendingPhotoBlobAfterVideo = null;
+
+    async function saveMediaToGallery(blob, filename, mime) {
+      if (!blob) return false;
+      try {
+        const file = new File([blob], filename, { type: mime });
+        if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
+          await navigator.share({
+            files: [file],
+            title: "LightPaint Cam"
+          });
+          showToast("Guardado en galería");
+          return true;
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") return false;
+      }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2500);
+      showToast("Guardado en dispositivo");
+      return true;
+    }
+
+    function capturePhotoBlob() {
+      return new Promise((resolve) => {
+        if (outputCanvas.width === 0 || outputCanvas.height === 0) {
+          resolve(null);
+          return;
+        }
+        renderSingleFrame();
+        outputCanvas.toBlob(
+          (blob) => resolve(blob || null),
+          "image/jpeg",
+          0.94
+        );
+      });
+    }
+
+    photoBtn.addEventListener("click", async () => {
       if (outputCanvas.width === 0 || outputCanvas.height === 0) return;
+      const mode = captureSaveModeSelect ? captureSaveModeSelect.value : "both";
 
       flashOverlay.classList.add("active");
       setTimeout(() => flashOverlay.classList.remove("active"), 150);
 
-      outputCanvas.toBlob(
-        (blob) => {
-          if (!blob) return;
+      const photoBlob = await capturePhotoBlob();
+      if (!photoBlob) return;
+      const photoFilename = `lightpaint-${Date.now()}.jpg`;
+
+      if (mode === "photo") {
+        await saveMediaToGallery(photoBlob, photoFilename, "image/jpeg");
+        openPreviewModal({
+          type: "image",
+          blob: photoBlob,
+          mime: "image/jpeg",
+          filename: photoFilename
+        });
+        return;
+      }
+
+      if (mode === "both") {
+        await saveMediaToGallery(photoBlob, photoFilename, "image/jpeg");
+        if (!isRecording) {
+          pendingPhotoBlobAfterVideo = photoBlob;
+          await startRecording();
+          showToast("Foto guardada y grabación iniciada");
+        } else {
           openPreviewModal({
             type: "image",
-            blob,
+            blob: photoBlob,
             mime: "image/jpeg",
-            filename: `lightpaint-${Date.now()}.jpg`
+            filename: photoFilename
           });
-        },
-        "image/jpeg",
-        0.92
-      );
+        }
+        return;
+      }
+
+      // mode === "video"
+      if (!isRecording) {
+        await startRecording();
+        showToast("Modo vídeo: grabación iniciada");
+      } else {
+        stopRecording();
+      }
     });
 
     function openPreviewModal({ type, blob, mime, filename }) {
@@ -1767,6 +1948,8 @@
 
       if (type === "video") {
         modalTitle.textContent = "Vista previa de vídeo";
+        downloadFallbackBtn.textContent = "Descargar vídeo";
+        shareSaveBtn.textContent = "Guardar en galería";
         const vid = document.createElement("video");
         vid.src = url;
         vid.controls = true;
@@ -1776,6 +1959,8 @@
         modalMedia.appendChild(vid);
       } else {
         modalTitle.textContent = "Vista previa de foto";
+        downloadFallbackBtn.textContent = "Descargar foto";
+        shareSaveBtn.textContent = "Guardar en galería";
         const img = document.createElement("img");
         img.src = url;
         img.alt = "Captura de Light Painting";
@@ -1818,22 +2003,14 @@
 
     shareSaveBtn.addEventListener("click", async () => {
       if (!currentPreviewBlob) return;
-      try {
-        const file = new File([currentPreviewBlob], currentPreviewFilename, {
-          type: currentPreviewMime
-        });
-        if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
-          await navigator.share({
-            files: [file],
-            title: "LightPaint Cam"
-          });
-          showToast("Compartido / Guardado");
-          return;
-        }
-      } catch (err) {
-        if (err && err.name === "AbortError") return;
+      const saved = await saveMediaToGallery(
+        currentPreviewBlob,
+        currentPreviewFilename,
+        currentPreviewMime
+      );
+      if (!saved) {
+        triggerDirectDownload();
       }
-      triggerDirectDownload();
     });
 
     downloadFallbackBtn.addEventListener("click", triggerDirectDownload);
