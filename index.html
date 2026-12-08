@@ -302,6 +302,38 @@
       transform: translateX(18px);
     }
 
+    .zoom-bar {
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+      bottom: calc(114px + var(--safe-bottom));
+      z-index: 21;
+      width: min(260px, calc(100vw - 48px));
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .zoom-bar span {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #7dd3fc;
+      min-width: 36px;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .zoom-bar input[type="range"] {
+      height: 22px;
+      flex: 1;
+    }
+
     .bottom-controls {
       position: absolute;
       left: 0;
@@ -420,7 +452,7 @@
 
     .toast {
       position: absolute;
-      bottom: calc(122px + var(--safe-bottom));
+      bottom: calc(162px + var(--safe-bottom));
       left: 50%;
       transform: translateX(-50%) translateY(10px);
       padding: 9px 16px;
@@ -634,13 +666,7 @@
           </svg>
         </button>
 
-        <button id="switchCamBtn" class="icon-btn" type="button" aria-label="Cambiar cámara" title="Cambiar cámara">
-          <svg viewBox="0 0 24 24">
-            <path d="M20 7h-3.2l-1.6-2h-6.4L7.2 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2z" />
-            <path d="M9 13.5a3 3 0 0 0 5.2 2" />
-            <path d="M15 13.5a3 3 0 0 0-5.2-2" />
-          </svg>
-        </button>
+
       </div>
     </header>
 
@@ -693,18 +719,13 @@
         </label>
       </div>
 
-      <div class="slider-group">
-        <div class="slider-header">
-          <span>Guardar al capturar</span>
-          <span id="captureSaveModeVal" class="slider-value">Ambos</span>
-        </div>
-        <select id="captureSaveModeSelect" aria-label="Guardar foto, vídeo o ambos" style="width:100%;padding:9px 11px;border-radius:12px;border:1px solid var(--border);background:rgba(255,255,255,0.08);color:var(--text);font-size:13px;outline:none;">
-          <option value="both" selected style="background:#121520;color:#f5f7fc;">Foto y vídeo (Ambos)</option>
-          <option value="photo" style="background:#121520;color:#f5f7fc;">Solo foto</option>
-          <option value="video" style="background:#121520;color:#f5f7fc;">Solo vídeo</option>
-        </select>
-      </div>
+
     </aside>
+
+    <div class="zoom-bar" aria-label="Control de zoom de la cámara">
+      <input id="zoomSlider" type="range" min="1.0" max="5.0" step="0.1" value="1.0" aria-label="Zoom" />
+      <span id="zoomVal">1.0x</span>
+    </div>
 
     <main class="bottom-controls">
       <div class="side-action">
@@ -808,8 +829,9 @@
     const recPill = document.getElementById("recPill");
     const recTimerEl = document.getElementById("recTimer");
     const settingsBtn = document.getElementById("settingsBtn");
-    const switchCamBtn = document.getElementById("switchCamBtn");
     const settingsDrawer = document.getElementById("settingsDrawer");
+    const zoomSlider = document.getElementById("zoomSlider");
+    const zoomVal = document.getElementById("zoomVal");
 
     const persistenceSlider = document.getElementById("persistenceSlider");
     const persistenceVal = document.getElementById("persistenceVal");
@@ -852,15 +874,21 @@
     const frameEmitCanvas = document.createElement("canvas");
     const frameEmitCtx = frameEmitCanvas.getContext("2d", { willReadFrequently: false });
 
+    const frozenBgCanvas = document.createElement("canvas");
+    const frozenBgCtx = frozenBgCanvas.getContext("2d", { willReadFrequently: false });
+    let hasFrozenBg = false;
+
     let baselineFrame = null; // Captura RGB del primer fotograma al iniciar la grabación
     let prevCentroids = [];
     let pwmHoldBuffer = null;
     const PWM_RETENTION = 0.78;
 
-    let currentFacingMode = "environment";
+    let currentZoom = 1.0;
+    let hardwareZoomApplied = false;
+
+    const currentFacingMode = "environment";
     let videoStream = null;
     let audioStream = null;
-    let isSwitchingCamera = false;
     let isRequestingMedia = false;
 
     let isRecording = false;
@@ -906,20 +934,58 @@
       exposureVal.textContent = `${sign}${ev.toFixed(1)} EV`;
     }
 
-    const captureSaveModeSelect = document.getElementById("captureSaveModeSelect");
-    const captureSaveModeVal = document.getElementById("captureSaveModeVal");
-
-    function updateCaptureSaveModeLabel() {
-      if (!captureSaveModeSelect || !captureSaveModeVal) return;
-      const mode = captureSaveModeSelect.value;
-      captureSaveModeVal.textContent =
-        mode === "photo" ? "Solo foto" : mode === "video" ? "Solo vídeo" : "Ambos";
+    function updateZoomLabel() {
+      currentZoom = Number(zoomSlider.value);
+      zoomVal.textContent = `${currentZoom.toFixed(1)}x`;
     }
 
-    if (captureSaveModeSelect) {
-      captureSaveModeSelect.addEventListener("change", updateCaptureSaveModeLabel);
-      updateCaptureSaveModeLabel();
+    async function applyHardwareCameraZoom() {
+      hardwareZoomApplied = false;
+      if (!videoStream) return;
+      const track = videoStream.getVideoTracks()[0];
+      if (!track || typeof track.getCapabilities !== "function" || typeof track.applyConstraints !== "function") {
+        return;
+      }
+      try {
+        const caps = track.getCapabilities();
+        if (caps.zoom && typeof caps.zoom.min === "number" && typeof caps.zoom.max === "number") {
+          const zMin = caps.zoom.min;
+          const zMax = caps.zoom.max;
+          const targetZoom = Math.max(zMin, Math.min(zMax, currentZoom));
+          await track.applyConstraints({ advanced: [{ zoom: targetZoom }] });
+          const settings = typeof track.getSettings === "function" ? track.getSettings() : {};
+          if (typeof settings.zoom === "number" && Math.abs(settings.zoom - targetZoom) < 0.25) {
+            hardwareZoomApplied = true;
+          }
+        }
+      } catch {
+        hardwareZoomApplied = false;
+      }
     }
+
+    function drawZoomedVideo(ctx, destW, destH) {
+      const vw = videoEl.videoWidth || destW;
+      const vh = videoEl.videoHeight || destH;
+      const digitalZoom = hardwareZoomApplied ? 1.0 : currentZoom;
+      if (digitalZoom <= 1.001) {
+        ctx.drawImage(videoEl, 0, 0, destW, destH);
+        return;
+      }
+      const sw = vw / digitalZoom;
+      const sh = vh / digitalZoom;
+      const sx = (vw - sw) * 0.5;
+      const sy = (vh - sh) * 0.5;
+      ctx.drawImage(videoEl, sx, sy, sw, sh, 0, 0, destW, destH);
+    }
+
+    zoomSlider.addEventListener("input", async () => {
+      updateZoomLabel();
+      await applyHardwareCameraZoom();
+      if (videoStream && videoEl.readyState >= 2) {
+        renderSingleFrame();
+      }
+    });
+    updateZoomLabel();
 
     let hardwareExposureApplied = false;
 
@@ -1076,7 +1142,9 @@
         outputCanvas.width !== outW ||
         outputCanvas.height !== outH ||
         strokeCanvas.width !== outW ||
-        strokeCanvas.height !== outH
+        strokeCanvas.height !== outH ||
+        frozenBgCanvas.width !== outW ||
+        frozenBgCanvas.height !== outH
       ) {
         outputCanvas.width = outW;
         outputCanvas.height = outH;
@@ -1084,6 +1152,11 @@
         strokeCanvas.width = outW;
         strokeCanvas.height = outH;
         strokeCtx.clearRect(0, 0, outW, outH);
+
+        frozenBgCanvas.width = outW;
+        frozenBgCanvas.height = outH;
+        frozenBgCtx.clearRect(0, 0, outW, outH);
+        hasFrozenBg = false;
       }
 
       const nextH = Math.max(240, Math.round((PROC_W * outH) / outW));
@@ -1115,6 +1188,7 @@
       }
       if (recalibrateBg) {
         baselineFrame = null;
+        hasFrozenBg = false;
       }
     }
 
@@ -1171,6 +1245,7 @@
       } catch {}
 
       await applyHardwareCameraExposure();
+      await applyHardwareCameraZoom();
       syncCanvasDimensions();
     }
 
@@ -1236,7 +1311,7 @@
         await attachVideoStreamToElement(vOnlyStream);
 
         audioStream = aTracks.length > 0 ? new MediaStream(aTracks) : null;
-        currentFacingMode = facingMode;
+        // Solo cámara trasera
 
         if (!isRecording) {
           clearLightTrails(false);
@@ -1267,21 +1342,7 @@
       }
     }
 
-    switchCamBtn.addEventListener("click", async () => {
-      if (isSwitchingCamera || isRequestingMedia || isRecording) return;
-      isSwitchingCamera = true;
-      const nextMode = currentFacingMode === "environment" ? "user" : "environment";
-      try {
-        const res = await requestCameraAndMic(nextMode, false);
-        if (res.ok) {
-          showToast(nextMode === "environment" ? "Cámara trasera" : "Cámara frontal");
-        } else {
-          showPermissionError(res.error);
-        }
-      } finally {
-        isSwitchingCamera = false;
-      }
-    });
+
 
     retryPermBtn.addEventListener("click", async () => {
       const res = await requestCameraAndMic(currentFacingMode, true);
@@ -1450,7 +1511,7 @@
 
       procCtx.save();
       applyToneToContext(procCtx);
-      procCtx.drawImage(videoEl, 0, 0, w, h);
+      drawZoomedVideo(procCtx, w, h);
       procCtx.restore();
       const srcImg = procCtx.getImageData(0, 0, w, h);
       const src = srcImg.data;
@@ -1525,29 +1586,21 @@
         const currChroma = currMax - currMin;
         const satCurr = currMax > 0 ? currChroma / currMax : 0;
 
-        // Filtro amplio de tonos de piel y luz reflejada en piel para ignorarlos siempre
-        const isSkinHue =
+        // Ignorar únicamente tonos de piel apagados de baja luminosidad y baja ganancia,
+        // permitiendo cualquier color de toda la gama cromática (incluidos rojo, naranja, ámbar, magenta, etc.)
+        // cuando aporta alta luz o saturación intensa.
+        const isDullSkin =
           r > g &&
           g > b &&
-          (r - g) >= 8 &&
-          (r - g) <= 135 &&
-          (g - b) >= 4 &&
-          (r - b) >= 15 &&
-          satCurr >= 0.08 &&
-          satCurr <= 0.78 &&
-          currMax >= 35 &&
-          currMax <= 248;
+          (r - g) >= 10 &&
+          (r - g) <= 75 &&
+          (g - b) >= 6 &&
+          satCurr >= 0.14 &&
+          satCurr <= 0.56 &&
+          currMax < 175 &&
+          addedLum < 38;
 
-        // Descarta reflejos cálidos/anaranjados suaves sobre piel o superficies cercanas al tono piel
-        const isSkinReflection =
-          r >= g &&
-          g >= b &&
-          (r - b) >= 12 &&
-          (r - g) <= 145 &&
-          currMax < 245 &&
-          satCurr < 0.82;
-
-        if (isSkinHue || isSkinReflection) {
+        if (isDullSkin) {
           pwmHoldBuffer[idx] *= PWM_RETENTION * 0.4;
           pwmHoldBuffer[idx + 1] *= PWM_RETENTION * 0.4;
           pwmHoldBuffer[idx + 2] *= PWM_RETENTION * 0.4;
@@ -1716,6 +1769,36 @@
       }
     }
 
+    function renderBaseCameraToContext(targetCtx, cw, ch) {
+      targetCtx.save();
+      targetCtx.globalCompositeOperation = "source-over";
+      targetCtx.filter = getToneFilterString();
+      drawZoomedVideo(targetCtx, cw, ch);
+      targetCtx.filter = "none";
+
+      const gain = computeCameraGain();
+      if (Math.abs(gain - 1.0) >= 0.005) {
+        if (gain > 1.0) {
+          const posStops = Math.log2(gain);
+          const normPos = Math.min(1.0, posStops / 3.8);
+          const passes = normPos > 0.55 ? 2 : 1;
+          const totalLift = Math.pow(normPos, 0.85) * 1.35;
+          targetCtx.globalCompositeOperation = "screen";
+          for (let p = 0; p < passes; p++) {
+            targetCtx.globalAlpha = Math.min(0.92, totalLift / passes);
+            drawZoomedVideo(targetCtx, cw, ch);
+          }
+          targetCtx.globalAlpha = 1.0;
+        } else {
+          targetCtx.globalCompositeOperation = "source-over";
+          const dimAlpha = Math.min(0.94, Math.pow(1.0 - gain, 0.85));
+          targetCtx.fillStyle = `rgba(0, 0, 0, ${dimAlpha.toFixed(3)})`;
+          targetCtx.fillRect(0, 0, cw, ch);
+        }
+      }
+      targetCtx.restore();
+    }
+
     function renderSingleFrame() {
       if (!videoStream || videoEl.readyState < 2) return;
       if (videoEl.paused) {
@@ -1725,41 +1808,22 @@
       const cw = outputCanvas.width;
       const ch = outputCanvas.height;
 
-      outCtx.save();
-      outCtx.globalCompositeOperation = "source-over";
-      outCtx.filter = getToneFilterString();
-      outCtx.drawImage(videoEl, 0, 0, cw, ch);
-      outCtx.filter = "none";
-
-      const gain = computeCameraGain();
-      if (Math.abs(gain - 1.0) >= 0.005) {
-        if (gain > 1.0) {
-          // Progresión continua en todo el tramo positivo (stops 0 -> +5) sin saturar a mitad del recorrido
-          const posStops = Math.log2(gain); // 0 .. ~3.8
-          const normPos = Math.min(1.0, posStops / 3.8);
-          const passes = normPos > 0.55 ? 2 : 1;
-          const totalLift = Math.pow(normPos, 0.85) * 1.35;
-          outCtx.globalCompositeOperation = "screen";
-          for (let p = 0; p < passes; p++) {
-            outCtx.globalAlpha = Math.min(0.92, totalLift / passes);
-            outCtx.drawImage(videoEl, 0, 0, cw, ch);
-          }
-          outCtx.globalAlpha = 1.0;
-        } else {
-          // Progresión continua en todo el tramo negativo (stops 0 -> -4) hasta oscurecimiento profundo
-          outCtx.globalCompositeOperation = "source-over";
-          const dimAlpha = Math.min(0.94, Math.pow(1.0 - gain, 0.85));
-          outCtx.fillStyle = `rgba(0, 0, 0, ${dimAlpha.toFixed(3)})`;
-          outCtx.fillRect(0, 0, cw, ch);
-        }
-      }
-
       if (isRecording) {
+        if (!hasFrozenBg) {
+          renderBaseCameraToContext(frozenBgCtx, cw, ch);
+          hasFrozenBg = true;
+        }
         processLightPaintingFrame();
+
+        outCtx.save();
+        outCtx.globalCompositeOperation = "source-over";
+        outCtx.drawImage(frozenBgCanvas, 0, 0, cw, ch);
         outCtx.globalCompositeOperation = "screen";
         outCtx.drawImage(strokeCanvas, 0, 0, cw, ch);
+        outCtx.restore();
+      } else {
+        renderBaseCameraToContext(outCtx, cw, ch);
       }
-      outCtx.restore();
     }
 
     function renderLoop() {
@@ -1837,7 +1901,9 @@
         clearLightTrails(true);
 
         if (videoStream && videoEl.readyState >= 2) {
-          outCtx.drawImage(videoEl, 0, 0, outputCanvas.width, outputCanvas.height);
+          renderBaseCameraToContext(frozenBgCtx, outputCanvas.width, outputCanvas.height);
+          hasFrozenBg = true;
+          outCtx.drawImage(frozenBgCanvas, 0, 0, outputCanvas.width, outputCanvas.height);
         }
 
         const canvasStream = outputCanvas.captureStream(24);
@@ -2023,7 +2089,6 @@
 
     photoBtn.addEventListener("click", async () => {
       if (outputCanvas.width === 0 || outputCanvas.height === 0) return;
-      const mode = captureSaveModeSelect ? captureSaveModeSelect.value : "both";
 
       flashOverlay.classList.add("active");
       setTimeout(() => flashOverlay.classList.remove("active"), 150);
@@ -2032,41 +2097,12 @@
       if (!photoBlob) return;
       const photoFilename = `lightpaint-${Date.now()}.jpg`;
 
-      if (mode === "photo") {
-        await saveMediaToGallery(photoBlob, photoFilename, "image/jpeg");
-        openPreviewModal({
-          type: "image",
-          blob: photoBlob,
-          mime: "image/jpeg",
-          filename: photoFilename
-        });
-        return;
-      }
-
-      if (mode === "both") {
-        await saveMediaToGallery(photoBlob, photoFilename, "image/jpeg");
-        if (!isRecording) {
-          pendingPhotoBlobAfterVideo = photoBlob;
-          await startRecording();
-          showToast("Foto guardada y grabación iniciada");
-        } else {
-          openPreviewModal({
-            type: "image",
-            blob: photoBlob,
-            mime: "image/jpeg",
-            filename: photoFilename
-          });
-        }
-        return;
-      }
-
-      // mode === "video"
-      if (!isRecording) {
-        await startRecording();
-        showToast("Modo vídeo: grabación iniciada");
-      } else {
-        stopRecording();
-      }
+      openPreviewModal({
+        type: "image",
+        blob: photoBlob,
+        mime: "image/jpeg",
+        filename: photoFilename
+      });
     });
 
     let currentPreviewType = "video";
