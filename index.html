@@ -802,7 +802,6 @@
     const procCanvas = document.createElement("canvas");
     const procCtx = procCanvas.getContext("2d", { willReadFrequently: true });
 
-    // Acumulador de estelas en resolución completa para máxima nitidez y trazo continuo.
     const strokeCanvas = document.createElement("canvas");
     const strokeCtx = strokeCanvas.getContext("2d", { willReadFrequently: false });
 
@@ -921,7 +920,7 @@
         pwmHoldCtx.clearRect(0, 0, PROC_W, nextH);
 
         bgMaxBuffer = new Uint8ClampedArray(PROC_W * nextH);
-        bgCalibrationFrames = isRecording ? 1 : 0;
+        bgCalibrationFrames = 0;
         prevCentroids = [];
       }
     }
@@ -933,7 +932,7 @@
       prevCentroids = [];
       if (recalibrateBg && bgMaxBuffer) {
         bgMaxBuffer.fill(0);
-        bgCalibrationFrames = 1;
+        bgCalibrationFrames = 0;
       }
     }
 
@@ -1114,7 +1113,7 @@
         return;
       }
 
-      const maxLinkDist = Math.max(procCanvas.width, procCanvas.height) * 0.42;
+      const maxLinkDist = Math.max(procCanvas.width, procCanvas.height) * 0.45;
 
       for (let i = 0; i < currCentroids.length; i++) {
         const c = currCentroids[i];
@@ -1126,7 +1125,7 @@
           const dx = c.x - p.x;
           const dy = c.y - p.y;
           const dist = Math.hypot(dx, dy);
-          if (dist > 0.8 && dist < bestDist) {
+          if (dist > 0.5 && dist < bestDist) {
             bestDist = dist;
             bestPrev = p;
           }
@@ -1135,8 +1134,8 @@
         if (bestPrev) {
           ctx.save();
           ctx.globalCompositeOperation = "lighter";
-          ctx.strokeStyle = `rgba(${c.r}, ${c.g}, ${c.b}, 0.92)`;
-          ctx.lineWidth = Math.max(4, Math.min(24, c.radius * 2.2 * ((scaleX + scaleY) * 0.5)));
+          ctx.strokeStyle = `rgba(${c.r}, ${c.g}, ${c.b}, 0.95)`;
+          ctx.lineWidth = Math.max(5, Math.min(28, c.radius * 2.4 * ((scaleX + scaleY) * 0.5)));
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
           ctx.beginPath();
@@ -1166,16 +1165,6 @@
       const threshold = Number(thresholdSlider.value);
       const ignoreStaticBg = ignoreStaticBgToggle.checked;
 
-      if (ignoreStaticBg && bgMaxBuffer && bgCalibrationFrames > 0) {
-        for (let p = 0, idx = 0; p < pixelCount; p++, idx += 4) {
-          const maxC = Math.max(src[idx], src[idx + 1], src[idx + 2]);
-          if (maxC > bgMaxBuffer[p]) {
-            bgMaxBuffer[p] = maxC;
-          }
-        }
-        bgCalibrationFrames--;
-      }
-
       const emitImg = frameEmitCtx.createImageData(w, h);
       const emit = emitImg.data;
 
@@ -1195,24 +1184,26 @@
         const minC = Math.min(r, g, b);
         const chroma = maxC - minC;
 
-        // Detecta cualquier punto luminoso por encima del umbral o fuente de color saturada.
         const isBrightSource = maxC >= threshold;
-        const isColoredLedSource = chroma >= 55 && maxC >= Math.max(65, threshold - 45);
+        const isColoredLedSource = chroma >= 45 && maxC >= Math.max(55, threshold - 50);
         if (!isBrightSource && !isColoredLedSource) continue;
 
-        if (ignoreStaticBg && bgMaxBuffer && bgCalibrationFrames === 0) {
-          const bgLevel = bgMaxBuffer[p];
-          // Solo descarta si el píxel ya estaba igual de brillante desde el inicio y no es un foco intenso.
-          if (maxC < 210 && maxC - bgLevel < 10) continue;
+        if (ignoreStaticBg && bgMaxBuffer) {
+          const prevBg = bgMaxBuffer[p];
+          if (prevBg > 0 && maxC < 215 && maxC - prevBg < 6) {
+            // Actualiza suavemente el nivel de fondo estático para no bloquear nuevas luces aportadas.
+            bgMaxBuffer[p] = Math.min(255, Math.round(prevBg * 0.92 + maxC * 0.08));
+            continue;
+          }
+          bgMaxBuffer[p] = Math.max(prevBg, Math.min(255, maxC));
         }
 
-        // Exposición constante por píxel emisor para trazo uniforme.
-        const preserveFactor = chroma > 45 ? 0.94 : 1.0;
+        const preserveFactor = chroma > 40 ? 0.95 : 1.0;
         const baseR = Math.min(255, Math.round(r * preserveFactor));
         const baseG = Math.min(255, Math.round(g * preserveFactor));
         const baseB = Math.min(255, Math.round(b * preserveFactor));
         const peak = Math.max(baseR, baseG, baseB);
-        const targetPeak = peak > 0 ? Math.min(255, Math.max(185, peak)) : 0;
+        const targetPeak = peak > 0 ? Math.min(255, Math.max(190, peak)) : 0;
         const scale = peak > 0 ? targetPeak / peak : 1;
 
         const outR = Math.min(255, Math.round(baseR * scale));
@@ -1234,16 +1225,15 @@
         activeCount++;
       }
 
-      if (activeCount > pixelCount * 0.55) {
+      if (activeCount > pixelCount * 0.65) {
         frameEmitCtx.clearRect(0, 0, w, h);
       } else {
         frameEmitCtx.putImageData(emitImg, 0, 0);
       }
 
-      // Retención anti-PWM en pwmHoldCanvas.
       pwmHoldCtx.save();
       pwmHoldCtx.globalCompositeOperation = "source-over";
-      pwmHoldCtx.globalAlpha = 0.82;
+      pwmHoldCtx.globalAlpha = 0.85;
       pwmHoldCtx.drawImage(pwmHoldCanvas, 0, 0);
       pwmHoldCtx.globalAlpha = 1.0;
       pwmHoldCtx.drawImage(frameEmitCanvas, 0, 0);
@@ -1260,17 +1250,16 @@
       }
 
       const centroids = [];
-      if (activeCount > 0 && activeCount <= pixelCount * 0.55) {
+      if (activeCount > 0 && activeCount <= pixelCount * 0.65) {
         const cx = sumX / activeCount;
         const cy = sumY / activeCount;
         const avgR = Math.round(sumR / activeCount);
         const avgG = Math.round(sumG / activeCount);
         const avgB = Math.round(sumB / activeCount);
-        const approxRadius = Math.max(2.5, Math.min(16, Math.sqrt(activeCount / Math.PI)));
+        const approxRadius = Math.max(2.8, Math.min(18, Math.sqrt(activeCount / Math.PI)));
         centroids.push({ x: cx, y: cy, r: avgR, g: avgG, b: avgB, radius: approxRadius });
       }
 
-      // Aplica la luz retenida y los puentes interpolados en el lienzo de estelas a resolución completa.
       strokeCtx.save();
       strokeCtx.globalCompositeOperation = "lighter";
       strokeCtx.drawImage(pwmHoldCtx, 0, 0, outW, outH);
