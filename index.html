@@ -201,10 +201,6 @@
       display: flex;
     }
 
-    .settings-drawer.idle-visible {
-      display: flex;
-    }
-
     .slider-group {
       display: flex;
       flex-direction: column;
@@ -882,12 +878,59 @@
       exposureVal.textContent = `${sign}${ev.toFixed(1)} EV`;
     }
 
+    let hardwareExposureApplied = false;
+
+    async function applyHardwareCameraExposure() {
+      if (!videoStream) return;
+      const track = videoStream.getVideoTracks()[0];
+      if (!track || typeof track.getCapabilities !== "function" || typeof track.applyConstraints !== "function") {
+        return;
+      }
+      try {
+        const caps = track.getCapabilities();
+        const advanced = [];
+        const isoValNum = Number(isoSlider.value);
+        const evValNum = Number(exposureSlider.value);
+
+        if (caps.exposureMode && Array.isArray(caps.exposureMode)) {
+          if (caps.exposureMode.includes("manual") && Math.abs(evValNum) > 0.05) {
+            advanced.push({ exposureMode: "manual" });
+          } else if (caps.exposureMode.includes("continuous")) {
+            advanced.push({ exposureMode: "continuous" });
+          }
+        }
+
+        if (caps.exposureCompensation && typeof caps.exposureCompensation.min === "number" && typeof caps.exposureCompensation.max === "number") {
+          const minComp = caps.exposureCompensation.min;
+          const maxComp = caps.exposureCompensation.max;
+          const clampedComp = Math.max(minComp, Math.min(maxComp, evValNum));
+          advanced.push({ exposureCompensation: clampedComp });
+        }
+
+        if (caps.iso && typeof caps.iso.min === "number" && typeof caps.iso.max === "number") {
+          const clampedIso = Math.max(caps.iso.min, Math.min(caps.iso.max, isoValNum));
+          advanced.push({ iso: clampedIso });
+        }
+
+        if (advanced.length > 0) {
+          await track.applyConstraints({ advanced });
+          hardwareExposureApplied = true;
+        }
+      } catch {
+        hardwareExposureApplied = false;
+      }
+    }
+
     function computeCameraGain() {
       const iso = Number(isoSlider.value);
       const ev = Number(exposureSlider.value);
       const isoFactor = iso / 400;
       const evFactor = Math.pow(2, ev);
-      return Math.max(0.15, Math.min(10.0, isoFactor * evFactor));
+      // Si la cámara aplica compensación hardware parcial, moderamos el multiplicador digital para evitar saturación excesiva
+      const hwScale = hardwareExposureApplied ? 0.65 : 1.0;
+      const rawGain = isoFactor * evFactor;
+      const effective = 1 + (rawGain - 1) * hwScale;
+      return Math.max(0.15, Math.min(8.0, effective));
     }
 
     function getToneFilterString() {
@@ -919,10 +962,7 @@
     function onToneControlChange() {
       updateIsoLabel();
       updateExposureLabel();
-      if (!isRecording) {
-        settingsDrawer.classList.add("idle-visible");
-        settingsBtn.classList.add("active");
-      }
+      applyHardwareCameraExposure();
       if (videoStream && videoEl.readyState >= 2) {
         renderSingleFrame();
       }
@@ -1064,6 +1104,7 @@
         await videoEl.play();
       } catch {}
 
+      await applyHardwareCameraExposure();
       syncCanvasDimensions();
     }
 
@@ -1804,8 +1845,8 @@
     });
 
     window.addEventListener("DOMContentLoaded", async () => {
-      settingsDrawer.classList.add("idle-visible");
-      settingsBtn.classList.add("active");
+      settingsDrawer.classList.remove("open");
+      settingsBtn.classList.remove("active");
       requestAnimationFrame(renderLoop);
       const res = await requestCameraAndMic("environment", true);
       if (!res.ok) {
