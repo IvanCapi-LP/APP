@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>LightPaint Cam — Pintura de Luz en Vivo</title>
+    
+    <!-- PWA & iOS Safari Meta Tags -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="LightPaint">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="theme-color" content="#050508">
+    <meta name="description" content="Cámara PWA en tiempo real para grabar vídeos y fotos con efecto Light Painting.">
+
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+                        mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
+                    },
+                    colors: {
+                        obsidian: '#050508',
+                        neonCyan: '#00f5d4',
+                        neonPink: '#ff007f',
+                        neonAmber: '#ffbe0b'
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <style>
+        /* Reset y bloqueo de rebote elástico en iOS/Android */
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100dvh;
+            overflow: hidden;
+            background-color: #050508;
+            color: #f8fafc;
+            overscroll-behavior: none;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        /* Áreas seguras para notches y barras gestuales */
+        .safe-top {
+            padding-top: max(1rem, env(safe-area-inset-top));
+        }
+        .safe-bottom {
+            padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
+        }
+
+        /* Glassmorphism oscuro de alto contraste */
+        .glass-panel {
+            background: rgba(12, 13, 20, 0.68);
+            backdrop-filter: blur(18px);
+            -webkit-backdrop-filter: blur(18px);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+
+        .glass-pill {
+            background: rgba(15, 17, 26, 0.72);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+        }
+
+        /* Estilizado personalizado de deslizadores táctiles */
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 100%;
+            height: 6px;
+            background: rgba(255, 255, 255, 0.18);
+            border-radius: 999px;
+            outline: none;
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: #ffffff;
+            cursor: pointer;
+            box-shadow: 0 0 12px rgba(0, 245, 212, 0.8), 0 2px 6px rgba(0, 0, 0, 0.6);
+            border: 2px solid #00f5d4;
+            transition: transform 0.12s ease;
+        }
+
+        input[type="range"]::-webkit-slider-thumb:active {
+            transform: scale(1.18);
+        }
+
+        input[type="range"]::-moz-range-thumb {
+            width: 22px;
+            height: 22px;
+            border-radius: 50%;
+            background: #ffffff;
+            cursor: pointer;
+            box-shadow: 0 0 12px rgba(0, 245, 212, 0.8), 0 2px 6px rgba(0, 0, 0, 0.6);
+            border: 2px solid #00f5d4;
+        }
+
+        /* Animación de pulso de grabación */
+        @keyframes recPulse {
+            0%, 100% { opacity: 1; transform: scale(1); }
+            50% { opacity: 0.35; transform: scale(0.85); }
+        }
+        .rec-dot {
+            animation: recPulse 1.2s infinite ease-in-out;
+        }
+
+        /* Flash fotográfico */
+        @keyframes cameraFlash {
+            0% { opacity: 0.92; }
+            100% { opacity: 0; }
+        }
+        .flash-active {
+            animation: cameraFlash 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+    </style>
+</head>
+<body class="relative font-sans antialiased">
+
+    <!-- Elemento de vídeo oculto que recibe el stream de la cámara -->
+    <video id="cameraVideo" playsinline autoplay muted class="hidden"></video>
+
+    <!-- Lienzo principal a pantalla completa (100dvh) -->
+    <canvas id="mainCanvas" class="fixed inset-0 w-full h-[100dvh] object-cover block z-0"></canvas>
+
+    <!-- Capa de destello para captura de foto -->
+    <div id="flashOverlay" class="fixed inset-0 bg-white pointer-events-none opacity-0 z-30"></div>
+
+    <!-- =====================================================================
+         PANTALLA DE BIENVENIDA / SOLICITUD DE PERMISOS
+         ===================================================================== -->
+    <div id="permissionScreen" class="fixed inset-0 z-40 flex flex-col items-center justify-center p-6 bg-obsidian/95 backdrop-blur-xl transition-opacity duration-300">
+        <div class="max-w-sm w-full glass-panel rounded-3xl p-7 text-center shadow-2xl border border-white/15">
+            <!-- Icono animado de estela luminosa -->
+            <div class="mx-auto mb-5 w-20 h-20 rounded-2xl bg-gradient-to-tr from-cyan-500/20 via-fuchsia-500/20 to-amber-400/20 border border-white/15 flex items-center justify-center shadow-lg">
+                <svg class="w-11 h-11 text-neonCyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
+                    <circle cx="12" cy="12" r="3" class="text-neonPink" fill="currentColor"/>
+                </svg>
+            </div>
+
+            <h1 class="text-2xl font-bold tracking-tight text-white mb-2">LightPaint Cam</h1>
+            <p class="text-sm text-slate-300 leading-relaxed mb-6">
+                Pinta con linternas, luces LED o bengalas en tiempo real y graba vídeos con estelas luminosas acumuladas.
+            </p>
+
+            <!-- Mensaje de error dinámico si el usuario rechaza permisos o falla la cámara -->
+            <div id="errorBox" class="hidden mb-5 p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs text-left leading-relaxed">
+                <p class="font-semibold text-rose-300 mb-1">No se pudo acceder a la cámara</p>
+                <p id="errorText">Por favor, permite el acceso a la cámara y al micrófono en los ajustes de tu navegador y vuelve a intentarlo.</p>
+            </div>
+
+            <button id="startCameraBtn" class="w-full py-4 px-6 rounded-2xl font-semibold text-base text-obsidian bg-gradient-to-r from-neonCyan via-teal-300 to-emerald-300 hover:brightness-110 active:scale-[0.98] transition-all shadow-[0_0_25px_rgba(0,245,212,0.4)] flex items-center justify-center gap-2.5">
+                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                    <circle cx="12" cy="13" r="4"/>
+                </svg>
+                <span>Activar Cámara y Micrófono</span>
+            </button>
+
+            <p class="mt-4 text-[11px] text-slate-400">
+                Procesamiento 100% local en tu dispositivo. Ningún vídeo se sube a servidores externos.
+            </p>
+        </div>
+    </div>
+
+    <!-- =====================================================================
+         INTERFAZ SUPERPUESTA DE CÁMARA (HUD MINIMALISTA)
+         ===================================================================== -->
+    <div id="cameraHUD" class="fixed inset-0 z-10 flex flex-col justify-between pointer-events-none opacity-0 transition-opacity duration-300">
+        
+        <!-- BARRA SUPERIOR: Estado, Temporizador REC y Cambio de Cámara -->
+        <header class="safe-top px-4 flex items-center justify-between pointer-events-auto">
+            <!-- Insignia de estado / Indicador de grabación -->
+            <div id="statusBadge" class="glass-pill px-3.5 py-2 rounded-full flex items-center gap-2 shadow-lg">
+                <span id="recDot" class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+                <span id="timerDisplay" class="font-mono text-xs font-semibold tracking-wider text-white">LISTO</span>
+            </div>
+
+            <!-- Controles rápidos superiores (Alternar controles / Cambiar cámara) -->
+            <div class="flex items-center gap-2.5">
+                <!-- Botón para plegar/desplegar ajustes de luz -->
+                <button id="toggleControlsBtn" aria-label="Mostrar u ocultar ajustes de luz" class="glass-pill w-11 h-11 rounded-full flex items-center justify-center text-white active:scale-90 transition-transform shadow-lg">
+                    <svg class="w-5 h-5 text-neonCyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+                        <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+                        <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+                        <line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/>
+                        <line x1="17" y1="16" x2="23" y2="16"/>
+                    </svg>
+                </button>
+
+                <!-- Botón alternar cámara trasera / delantera -->
+                <button id="switchCameraBtn" aria-label="Cambiar cámara" class="glass-pill w-11 h-11 rounded-full flex items-center justify-center text-white active:scale-90 transition-transform shadow-lg">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M20 11A8.1 8.1 0 0 0 4.5 9M4 5v4h4"/>
+                        <path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/>
+                    </svg>
+                </button>
+            </div>
+        </header>
+
+        <!-- ZONA INFERIOR ERGONÓMICA (PARA UNA SOLA MANO) -->
+        <footer class="safe-bottom px-4 pt-2 flex flex-col gap-3.5 pointer-events-auto max-w-lg w-full mx-auto">
+            
+            <!-- Panel de Deslizadores de Light Painting -->
+            <div id="slidersPanel" class="glass-panel rounded-3xl p-4 flex flex-col gap-3.5 shadow-2xl transition-all duration-200">
+                <!-- Deslizador 1: Persistencia / Desvanecimiento de estela -->
+                <div class="flex flex-col gap-1.5">
+                    <div class="flex items-center justify-between text-xs">
+                        <span class="font-medium text-slate-200 flex items-center gap-1.5">
+                            <svg class="w-3.5 h-3.5 text-neonCyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/>
+                            </svg>
+                            Persistencia de estela
+                        </span>
+                        <span id="persistenceValue" class="font-mono text-[11px] font-semibold text-neonCyan bg-cyan-950/60 px-2 py-0.5 rounded-md border border-cyan-500/30">
+                            Infinita (100%)
+                        </span>
+                    </div>
+                    <input id="persistenceSlider" type="range" min="0" max="100" value="100" step="1" aria-label="Persistencia de estela">
+                </div>
+
+                <!-- Deslizador 2: Umbral de brillo -->
+                <div class="flex flex-col gap-1.5">
+                    <div class="flex items-center justify-between text-xs">
+                        <span class="font-medium text-slate-200 flex items-center gap-1.5">
+                            <svg class="w-3.5 h-3.5 text-neonAmber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                                <circle cx="12" cy="12" r="5"/>
+                                <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
+                            </svg>
+                            Umbral de brillo
+                        </span>
+                        <span id="thresholdValue" class="font-mono text-[11px] font-semibold text-neonAmber bg-amber-950/60 px-2 py-0.5 rounded-md border border-amber-500/30">
+                            72%
+                        </span>
+                    </div>
+                    <input id="thresholdSlider" type="range" min="15" max="98" value="72" step="1" aria-label="Umbral de brillo">
+                </div>
+            </div>
+
+            <!-- Barra Principal de Acción: Limpiar Luz | Grabar Vídeo | Capturar Foto -->
+            <div class="flex items-center justify-around px-2 py-1">
+                
+                <!-- Botón Izquierdo: Limpiar Luz (Borrar estelas acumuladas) -->
+                <button id="clearLightBtn" class="flex flex-col items-center gap-1 group active:scale-90 transition-transform">
+                    <div class="glass-pill w-14 h-14 rounded-full flex items-center justify-center text-slate-100 group-hover:border-neonCyan/50 shadow-lg">
+                        <svg class="w-6 h-6 text-neonCyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/>
+                            <path d="M22 21H7"/>
+                            <path d="m5 11 9 9"/>
+                        </svg>
+                    </div>
+                    <span class="text-[11px] font-medium text-slate-300 drop-shadow">Limpiar luz</span>
+                </button>
+
+                <!-- Botón Central: Iniciar / Detener Grabación de Vídeo -->
+                <button id="recordBtn" aria-label="Iniciar o detener grabación" class="relative flex flex-col items-center gap-1 active:scale-95 transition-transform">
+                    <div id="recordOuterRing" class="w-20 h-20 rounded-full border-[4px] border-white flex items-center justify-center p-1.5 shadow-[0_0_25px_rgba(0,0,0,0.65)] transition-colors duration-200">
+                        <div id="recordInnerShape" class="w-full h-full rounded-full bg-rose-600 transition-all duration-200 shadow-inner"></div>
+                    </div>
+                    <span id="recordLabel" class="text-[11px] font-semibold text-white drop-shadow">Grabar</span>
+                </button>
+
+                <!-- Botón Derecho: Capturar Foto -->
+                <button id="capturePhotoBtn" class="flex flex-col items-center gap-1 group active:scale-90 transition-transform">
+                    <div class="glass-pill w-14 h-14 rounded-full flex items-center justify-center text-slate-100 group-hover:border-white/50 shadow-lg">
+                        <svg class="w-6 h-6 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/>
+                            <circle cx="12" cy="13" r="3"/>
+                        </svg>
+                    </div>
+                    <span class="text-[11px] font-medium text-slate-300 drop-shadow">Foto</span>
+                </button>
+
+            </div>
+        </footer>
+    </div>
+
+    <!-- =====================================================================
+         MODAL DE VISTA PREVIA, GUARDADO Y COMPARTICIÓN MÓVIL
+         ===================================================================== -->
+    <div id="previewModal" class="fixed inset-0 z-50 hidden flex-col bg-obsidian/95 backdrop-blur-2xl safe-top safe-bottom p-4">
+        <!-- Cabecera del Modal -->
+        <div class="flex items-center justify-between pb-3">
+            <h2 id="previewTitle" class="text-base font-bold text-white flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-neonCyan"></span>
+                Vista previa
+            </h2>
+            <button id="closePreviewBtn" class="glass-pill px-3.5 py-1.5 rounded-full text-xs font-semibold text-slate-200 hover:text-white active:scale-95 transition">
+                Cerrar
+            </button>
+        </div>
+
+        <!-- Contenedor Multimedia (Vídeo o Imagen) -->
+        <div class="flex-1 min-h-0 flex items-center justify-center my-2 rounded-3xl overflow-hidden bg-black/60 border border-white/10 shadow-2xl relative">
+            <video id="previewVideo" controls playsinline loop class="hidden max-h-full max-w-full object-contain rounded-2xl"></video>
+            <img id="previewImage" alt="Captura Light Painting" class="hidden max-h-full max-w-full object-contain rounded-2xl" />
+        </div>
+
+        <!-- Información del archivo y Botones de Acción -->
+        <div class="pt-3 flex flex-col gap-2.5 max-w-lg w-full mx-auto">
+            <p id="fileInfoText" class="text-center text-xs text-slate-400 font-mono"></p>
+
+            <div class="grid grid-cols-2 gap-3">
+                <!-- Botón Descarga Directa -->
+                <button id="downloadBtn" class="glass-pill py-3.5 px-4 rounded-2xl font-semibold text-sm text-white flex items-center justify-center gap-2 active:scale-95 transition">
+                    <svg class="w-5 h-5 text-neonCyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                        <polyline points="7 10 12 15 17 10"/>
+                        <line x1="12" y1="15" x2="12" y2="3"/>
+                    </svg>
+                    <span>Descargar</span>
+                </button>
+
+                <!-- Botón Compartir / Guardar en Galería (Web Share API) -->
+                <button id="shareBtn" class="py-3.5 px-4 rounded-2xl font-semibold text-sm text-obsidian bg-gradient-to-r from-neonCyan to-emerald-300 flex items-center justify-center gap-2 active:scale-95 transition shadow-[0_0_20px_rgba(0,245,212,0.35)]">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
+                        <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
+                        <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
+                    </svg>
+                    <span>Guardar / Compartir</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast de notificación no intrusivo (reemplaza alert()) -->
+    <div id="toastBanner" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 pointer-events-none opacity-0 transition-all duration-300 glass-pill px-4 py-2 rounded-full text-xs font-medium text-white shadow-xl border border-neonCyan/40">
+        Estela limpiada
+    </div>
+
+    <!-- =====================================================================
+         LÓGICA DE PROCESAMIENTO DE VÍDEO, WEBGL/CANVAS, GRABACIÓN Y PWA
+         ===================================================================== -->
+    <script>
+        (() => {
+            'use strict';
+
+            // -----------------------------------------------------------------
+            // 1. CONFIGURACIÓN DINÁMICA DE PWA (MANIFEST + ICONO SVG INLINE)
+            // -----------------------------------------------------------------
+            function setupPWA() {
+                try {
+                    const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#050508"/><circle cx="256" cy="256" r="140" fill="none" stroke="#00f5d4" stroke-width="24" stroke-dasharray="180 60"/><circle cx="256" cy="256" r="80" fill="none" stroke="#ff007f" stroke-width="20" stroke-dasharray="120 40"/><circle cx="256" cy="256" r="28" fill="#ffffff"/></svg>`;
+                    const iconUrl = 'data:image/svg+xml;base64,' + btoa(svgIcon);
+
+                    // Apple Touch Icon dinámico
+                    const appleIcon = document.createElement('link');
+                    appleIcon.rel = 'apple-touch-icon';
+                    appleIcon.href = iconUrl;
+                    document.head.appendChild(appleIcon);
+
+                    // Web App Manifest dinámico vía Blob
+                    const manifest = {
+                        name: 'LightPaint Cam — Pintura de Luz',
+                        short_name: 'LightPaint',
+                        description: 'Cámara en tiempo real para grabar vídeos y fotos con efecto Light Painting.',
+                        start_url: '.',
+                        display: 'standalone',
+                        orientation: 'portrait',
+                        background_color: '#050508',
+                        theme_color: '#050508',
+                        icons: [
+                            { src: iconUrl, sizes: '192x192', type: 'image/svg+xml', purpose: 'any maskable' },
+                            { src: iconUrl, sizes: '512x512', type: 'image/svg+xml', purpose: 'any maskable' }
+                        ]
+                    };
+                    const manifestBlob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
+                    const manifestLink = document.createElement('link');
+                    manifestLink.rel = 'manifest';
+                    manifestLink.href = URL.createObjectURL(manifestBlob);
+                    document.head.appendChild(manifestLink);
+                } catch (e) {
+                    console.warn('No se pudo generar el manifest PWA:', e);
+                }
+            }
+            setupPWA();
+
+            // -----------------------------------------------------------------
+            // 2. REFERENCIAS AL DOM Y ESTADO DE LA APLICACIÓN
+            // -----------------------------------------------------------------
+            const videoEl = document.getElementById('cameraVideo');
+            const mainCanvas = document.getElementById('mainCanvas');
+            const mainCtx = mainCanvas.getContext('2d', { alpha: false, desynchronized: true });
+
+            // Lienzos offscreen para procesamiento rápido a 60fps
+            // 1) trailCanvas: acumula las estelas de luz de colores con modo 'lighten'
+            const trailCanvas = document.createElement('canvas');
+            const trailCtx = trailCanvas.getContext('2d', { alpha: false });
+
+            // 2) brightCanvas: extrae únicamente los píxeles que superan el umbral de brillo
+            const brightCanvas = document.createElement('canvas');
+            const brightCtx = brightCanvas.getContext('2d', { willReadFrequently: true });
+
+            // Elementos UI
+            const permissionScreen = document.getElementById('permissionScreen');
+            const startCameraBtn = document.getElementById('startCameraBtn');
+            const errorBox = document.getElementById('errorBox');
+            const errorText = document.getElementById('errorText');
+            const cameraHUD = document.getElementById('cameraHUD');
+            const flashOverlay = document.getElementById('flashOverlay');
+            const toastBanner = document.getElementById('toastBanner');
+
+            const switchCameraBtn = document.getElementById('switchCameraBtn');
+            const toggleControlsBtn = document.getElementById('toggleControlsBtn');
+            const slidersPanel = document.getElementById('slidersPanel');
+            const clearLightBtn = document.getElementById('clearLightBtn');
+            const recordBtn = document.getElementById('recordBtn');
+            const recordOuterRing = document.getElementById('recordOuterRing');
+            const recordInnerShape = document.getElementById('recordInnerShape');
+            const recordLabel = document.getElementById('recordLabel');
+            const capturePhotoBtn = document.getElementById('capturePhotoBtn');
+
+            const recDot = document.getElementById('recDot');
+            const timerDisplay = document.getElementById('timerDisplay');
+
+            const persistenceSlider = document.getElementById('persistenceSlider');
+            const persistenceValue = document.getElementById('persistenceValue');
+            const thresholdSlider = document.getElementById('thresholdSlider');
+            const thresholdValue = document.getElementById('thresholdValue');
+
+            // Modal de Vista Previa
+            const previewModal = document.getElementById('previewModal');
+            const previewTitle = document.getElementById('previewTitle');
+            const closePreviewBtn = document.getElementById('closePreviewBtn');
+            const previewVideo = document.getElementById('previewVideo');
+            const previewImage = document.getElementById('previewImage');
+            const fileInfoText = document.getElementById('fileInfoText');
+            const downloadBtn = document.getElementById('downloadBtn');
+            const shareBtn = document.getElementById('shareBtn');
+
+            // Variables de Estado
+            let currentStream = null;
+            let facingMode = 'environment'; // Cámara trasera por defecto
+            let animationFrameId = null;
+            let isRunning = false;
+
+            // Parámetros de Light Painting
+            let persistencePercent = 100; // 100 = infinita, 0 = desvanecimiento rápido
+            let brightnessThreshold = 72; // Porcentaje (15% - 98%)
+
+            // Estado de Grabación
+            let mediaRecorder = null;
+            let recordedChunks = [];
+            let isRecording = false;
+            let recordStartTime = 0;
+            let timerInterval = null;
+
+            // Archivo actual en vista previa
+            let currentMediaBlob = null;
+            let currentMediaUrl = null;
+            let currentMediaFilename = '';
+            let currentMediaType = '';
+
+            // -----------------------------------------------------------------
+            // 3. UTILIDADES UI (TOAST, FORMATEO DE TIEMPO)
+            // -----------------------------------------------------------------
+            let toastTimeout = null;
+            function showToast(message) {
+                toastBanner.textContent = message;
+                toastBanner.classList.remove('opacity-0', '-translate-y-2');
+                toastBanner.classList.add('opacity-100', 'translate-y-0');
+                clearTimeout(toastTimeout);
+                toastTimeout = setTimeout(() => {
+                    toastBanner.classList.remove('opacity-100', 'translate-y-0');
+                    toastBanner.classList.add('opacity-0', '-translate-y-2');
+                }, 1800);
+            }
+
+            function formatDuration(ms) {
+                const totalSeconds = Math.floor(ms / 1000);
+                const mins = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
+                const secs = String(totalSeconds % 60).padStart(2, '0');
+                return `${mins}:${secs}`;
+            }
+
+            function getTimestampName(prefix, ext) {
+                const now = new Date();
+                const pad = (n) => String(n).padStart(2, '0');
+                const dateStr = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+                return `${prefix}_${dateStr}.${ext}`;
+            }
+
+            // -----------------------------------------------------------------
+            // 4. INICIALIZACIÓN Y GESTIÓN DE CÁMARA + MICRÓFONO
+            // -----------------------------------------------------------------
+            async function initCamera(targetFacingMode = 'environment') {
+                try {
+                    errorBox.classList.add('hidden');
+                    startCameraBtn.disabled = true;
+                    startCameraBtn.querySelector('span').textContent = 'Iniciando cámara...';
+
+                    // Detener pistas anteriores si existen
+                    if (currentStream) {
+                        currentStream.getTracks().forEach(track => track.stop());
+                    }
+
+                    // Restricciones óptimas para móvil (HD 720p/1080p fluido a 30/60fps)
+                    const constraints = {
+                        audio: {
+                            echoCancellation: true,
+                            noiseSuppression: true
+                        },
+                        video: {
+                            facingMode: { ideal: targetFacingMode },
+                            width: { ideal: 1280 },
+                            height: { ideal: 720 },
+                            frameRate: { ideal: 60, min: 24 }
+                        }
+                    };
+
+                    try {
+                        currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+                    } catch (audioOrResErr) {
+                        // Fallback si el usuario bloqueó el micrófono o la resolución no es compatible
+                        console.warn('Reintentando solo con vídeo básico:', audioOrResErr);
+                        currentStream = await navigator.mediaDevices.getUserMedia({
+                            audio: false,
+                            video: { facingMode: targetFacingMode }
+                        });
+                    }
+
+                    facingMode = targetFacingMode;
+                    videoEl.srcObject = currentStream;
+
+                    // Esperar a que los metadatos de vídeo estén listos
+                    await new Promise((resolve) => {
+                        videoEl.onloadedmetadata = () => {
+                            videoEl.play().then(resolve).catch(resolve);
+                        };
+                    });
+
+                    setupCanvasDimensions();
+                    clearTrails(false);
+
+                    // Mostrar interfaz de cámara y ocultar pantalla de bienvenida
+                    permissionScreen.classList.add('opacity-0', 'pointer-events-none');
+                    cameraHUD.classList.remove('opacity-0');
+
+                    if (!isRunning) {
+                        isRunning = true;
+                        renderLoop();
+                    }
+                } catch (err) {
+                    console.error('Error al acceder a la cámara:', err);
+                    startCameraBtn.disabled = false;
+                    startCameraBtn.querySelector('span').textContent = 'Reintentar acceso';
+                    errorBox.classList.remove('hidden');
+
+                    if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+                        errorText.textContent = 'Permiso denegado. Activa el permiso de Cámara en los ajustes del navegador (icono del candado en la barra de direcciones) y pulsa Reintentar.';
+                    } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+                        errorText.textContent = 'No se detectó ninguna cámara disponible en este dispositivo.';
+                    } else {
+                        errorText.textContent = `Error de hardware o navegador (${err.message || err.name}). Asegúrate de abrir la app mediante HTTPS.`;
+                    }
+                }
+            }
+
+            // Ajustar dimensiones internas de los lienzos manteniendo relación de aspecto nativa
+            function setupCanvasDimensions() {
+                const vw = videoEl.videoWidth || 1280;
+                const vh = videoEl.videoHeight || 720;
+
+                // Lienzo principal y lienzo de estelas a resolución completa del vídeo
+                mainCanvas.width = vw;
+                mainCanvas.height = vh;
+
+                trailCanvas.width = vw;
+                trailCanvas.height = vh;
+
+                // Lienzo de extracción de luces a escala optimizada (50%) para garantizar 60fps fluidos en móvil
+                // El suavizado bilineal posterior elimina cualquier pixelación y crea un brillo orgánico natural
+                const scale = 0.5;
+                brightCanvas.width = Math.max(320, Math.floor(vw * scale));
+                brightCanvas.height = Math.max(240, Math.floor(vh * scale));
+            }
+
+            window.addEventListener('resize', () => {
+                if (videoEl.videoWidth) {
+                    // Preservar las estelas actuales al redimensionar si fuera necesario
+                    setupCanvasDimensions();
+                }
+            });
+
+            // -----------------------------------------------------------------
+            // 5. MOTOR DE RENDERIZADO LIGHT PAINTING EN TIEMPO REAL (60 FPS)
+            // -----------------------------------------------------------------
+            function clearTrails(notify = true) {
+                trailCtx.globalCompositeOperation = 'source-over';
+                trailCtx.fillStyle = '#000000';
+                trailCtx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
+                if (notify) showToast('Estela de luz borrada');
+            }
+
+            function renderLoop() {
+                if (!isRunning) return;
+
+                if (videoEl.readyState >= videoEl.HAVE_CURRENT_DATA) {
+                    const w = mainCanvas.width;
+                    const h = mainCanvas.height;
+                    const bw = brightCanvas.width;
+                    const bh = brightCanvas.height;
+
+                    // 1. Dibujar el fotograma actual en brightCanvas (aplicando espejo solo en cámara frontal)
+                    brightCtx.save();
+                    if (facingMode === 'user') {
+                        brightCtx.translate(bw, 0);
+                        brightCtx.scale(-1, 1);
+                    }
+                    brightCtx.drawImage(videoEl, 0, 0, bw, bh);
+                    brightCtx.restore();
+
+                    // 2. Filtrado de Umbral de Brillo (Extracción rápida de luces intensas)
+                    // Convertimos el porcentaje (15-98%) a valor de luminancia (38 - 250)
+                    const minLum = Math.round((brightnessThreshold / 100) * 255);
+                    const imgData = brightCtx.getImageData(0, 0, bw, bh);
+                    const data = imgData.data;
+
+                    // Bucle altamente optimizado sobre Uint8ClampedArray (4 bytes por píxel: R, G, B, A)
+                    for (let i = 0, len = data.length; i < len; i += 4) {
+                        const r = data[i];
+                        const g = data[i + 1];
+                        const b = data[i + 2];
+
+                        // Luminancia perceptual rápida (aproximación entera de 0.299R + 0.587G + 0.114B)
+                        const lum = (r * 77 + g * 150 + b * 29) >> 8;
+
+                        if (lum < minLum) {
+                            // Por debajo del umbral: negro puro (no aporta nada en modo 'lighten')
+                            data[i] = 0;
+                            data[i + 1] = 0;
+                            data[i + 2] = 0;
+                        } else {
+                            // Realce sutil de saturación/intensidad en el núcleo de luz
+                            const boost = Math.min(1.25, 1 + ((lum - minLum) / 255) * 0.4);
+                            data[i] = Math.min(255, r * boost);
+                            data[i + 1] = Math.min(255, g * boost);
+                            data[i + 2] = Math.min(255, b * boost);
+                        }
+                    }
+                    brightCtx.putImageData(imgData, 0, 0);
+
+                    // 3. Aplicar Persistencia / Desvanecimiento en trailCanvas
+                    if (persistencePercent < 100) {
+                        // Curva no lineal para un control fino en persistencias altas (85% - 99%)
+                        const normalized = persistencePercent / 100;
+                        // Si persistencePercent == 0 -> fadeAlpha = 0.28 (desvanecimiento muy rápido)
+                        // Si persistencePercent == 99 -> fadeAlpha = 0.006 (desvanecimiento muy lento)
+                        const fadeAlpha = Math.max(0.005, Math.pow(1 - normalized, 2.2) * 0.35);
+
+                        trailCtx.globalCompositeOperation = 'source-over';
+                        trailCtx.fillStyle = `rgba(0, 0, 0, ${fadeAlpha.toFixed(4)})`;
+                        trailCtx.fillRect(0, 0, w, h);
+                    }
+
+                    // 4. Acumular las nuevas luces extraídas sobre trailCanvas usando 'lighten'
+                    trailCtx.globalCompositeOperation = 'lighten';
+                    trailCtx.drawImage(brightCanvas, 0, 0, w, h);
+
+                    // 5. Composición Final en mainCanvas:
+                    // Paso A: Vídeo en directo como base normal
+                    mainCtx.save();
+                    mainCtx.globalCompositeOperation = 'source-over';
+                    if (facingMode === 'user') {
+                        mainCtx.translate(w, 0);
+                        mainCtx.scale(-1, 1);
+                    }
+                    mainCtx.drawImage(videoEl, 0, 0, w, h);
+                    mainCtx.restore();
+
+                    // Paso B: Superponer las estelas acumuladas con modo 'lighten' (aclarado)
+                    mainCtx.globalCompositeOperation = 'lighten';
+                    mainCtx.drawImage(trailCanvas, 0, 0, w, h);
+                    mainCtx.globalCompositeOperation = 'source-over';
+                }
+
+                animationFrameId = requestAnimationFrame(renderLoop);
+            }
+
+            // -----------------------------------------------------------------
+            // 6. CONTROLES INTERACTIVOS (DESLIZADORES, LIMPIAR, CÁMARA)
+            // -----------------------------------------------------------------
+            startCameraBtn.addEventListener('click', () => initCamera('environment'));
+
+            switchCameraBtn.addEventListener('click', () => {
+                const nextMode = facingMode === 'environment' ? 'user' : 'environment';
+                initCamera(nextMode);
+                showToast(nextMode === 'user' ? 'Cámara frontal' : 'Cámara trasera');
+            });
+
+            toggleControlsBtn.addEventListener('click', () => {
+                slidersPanel.classList.toggle('hidden');
+            });
+
+            clearLightBtn.addEventListener('click', () => {
+                clearTrails(true);
+            });
+
+            persistenceSlider.addEventListener('input', (e) => {
+                persistencePercent = parseInt(e.target.value, 10);
+                if (persistencePercent === 100) {
+                    persistenceValue.textContent = 'Infinita (100%)';
+                } else if (persistencePercent === 0) {
+                    persistenceValue.textContent = 'Rápida (0%)';
+                } else {
+                    persistenceValue.textContent = `${persistencePercent}%`;
+                }
+            });
+
+            thresholdSlider.addEventListener('input', (e) => {
+                brightnessThreshold = parseInt(e.target.value, 10);
+                thresholdValue.textContent = `${brightnessThreshold}%`;
+            });
+
+            // -----------------------------------------------------------------
+            // 7. GRABACIÓN DE VÍDEO (CANVAS STREAM + AUDIO + MEDIARECORDER)
+            // -----------------------------------------------------------------
+            function getSupportedMimeType() {
+                // Priorizar MP4/H.264 (ideal para iOS Safari y galería móvil), luego WebM VP9/VP8 (Android Chrome)
+                const types = [
+                    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+                    'video/mp4;codecs=avc1',
+                    'video/mp4',
+                    'video/webm;codecs=vp9,opus',
+                    'video/webm;codecs=vp8,opus',
+                    'video/webm'
+                ];
+                for (const type of types) {
+                    if (window.MediaRecorder && MediaRecorder.isTypeSupported(type)) {
+                        return type;
+                    }
+                }
+                return '';
+            }
+
+            function startRecording() {
+                if (isRecording) return;
+
+                try {
+                    // Capturar stream del lienzo procesado a 30 fps
+                    const canvasStream = mainCanvas.captureStream(30);
+
+                    // Combinar pista de vídeo del lienzo con pista de audio del micrófono (si existe)
+                    const combinedTracks = [...canvasStream.getVideoTracks()];
+                    if (currentStream) {
+                        const audioTracks = currentStream.getAudioTracks();
+                        if (audioTracks.length > 0) {
+                            combinedTracks.push(audioTracks[0]);
+                        }
+                    }
+                    const finalStream = new MediaStream(combinedTracks);
+
+                    const mimeType = getSupportedMimeType();
+                    const options = mimeType ? { mimeType, videoBitsPerSecond: 6000000 } : { videoBitsPerSecond: 6000000 };
+
+                    recordedChunks = [];
+                    mediaRecorder = new MediaRecorder(finalStream, options);
+
+                    mediaRecorder.ondataavailable = (event) => {
+                        if (event.data && event.data.size > 0) {
+                            recordedChunks.push(event.data);
+                        }
+                    };
+
+                    mediaRecorder.onstop = () => {
+                        const finalMime = mediaRecorder.mimeType || mimeType || 'video/mp4';
+                        const isMp4 = finalMime.includes('mp4');
+                        const ext = isMp4 ? 'mp4' : 'webm';
+                        const blob = new Blob(recordedChunks, { type: finalMime });
+                        const filename = getTimestampName('LightPaint_Video', ext);
+
+                        openPreviewModal(blob, filename, 'video');
+                    };
+
+                    mediaRecorder.start(250); // Recopilar fragmentos cada 250ms
+                    isRecording = true;
+
+                    // Actualizar UI a modo grabación
+                    recordOuterRing.classList.remove('border-white');
+                    recordOuterRing.classList.add('border-rose-500');
+                    recordInnerShape.classList.remove('rounded-full');
+                    recordInnerShape.classList.add('rounded-xl', 'scale-50');
+                    recordLabel.textContent = 'Detener';
+                    recordLabel.classList.add('text-rose-400');
+
+                    recDot.classList.remove('bg-emerald-400');
+                    recDot.classList.add('bg-rose-500', 'rec-dot');
+
+                    recordStartTime = Date.now();
+                    timerDisplay.textContent = '00:00';
+                    timerInterval = setInterval(() => {
+                        timerDisplay.textContent = formatDuration(Date.now() - recordStartTime);
+                    }, 250);
+
+                } catch (err) {
+                    console.error('Error al iniciar MediaRecorder:', err);
+                    showToast('No se pudo iniciar la grabación');
+                }
+            }
+
+            function stopRecording() {
+                if (!isRecording || !mediaRecorder) return;
+
+                isRecording = false;
+                clearInterval(timerInterval);
+
+                if (mediaRecorder.state !== 'inactive') {
+                    mediaRecorder.stop();
+                }
+
+                // Restaurar UI
+                recordOuterRing.classList.add('border-white');
+                recordOuterRing.classList.remove('border-rose-500');
+                recordInnerShape.classList.add('rounded-full');
+                recordInnerShape.classList.remove('rounded-xl', 'scale-50');
+                recordLabel.textContent = 'Grabar';
+                recordLabel.classList.remove('text-rose-400');
+
+                recDot.classList.add('bg-emerald-400');
+                recDot.classList.remove('bg-rose-500', 'rec-dot');
+                timerDisplay.textContent = 'LISTO';
+            }
+
+            recordBtn.addEventListener('click', () => {
+                if (isRecording) {
+                    stopRecording();
+                } else {
+                    startRecording();
+                }
+            });
+
+            // -----------------------------------------------------------------
+            // 8. CAPTURA INSTANTÁNEA DE FOTOGRAFÍA (PNG ALTA CALIDAD)
+            // -----------------------------------------------------------------
+            capturePhotoBtn.addEventListener('click', () => {
+                // Efecto visual de flash
+                flashOverlay.classList.remove('flash-active');
+                void flashOverlay.offsetWidth; // Reiniciar animación CSS
+                flashOverlay.classList.add('flash-active');
+
+                mainCanvas.toBlob((blob) => {
+                    if (!blob) return;
+                    const filename = getTimestampName('LightPaint_Foto', 'png');
+                    openPreviewModal(blob, filename, 'image');
+                }, 'image/png', 1.0);
+            });
+
+            // -----------------------------------------------------------------
+            // 9. MODAL DE VISTA PREVIA, DESCARGA Y WEB SHARE API
+            // -----------------------------------------------------------------
+            function openPreviewModal(blob, filename, type) {
+                // Liberar URL anterior si existía
+                if (currentMediaUrl) {
+                    URL.revokeObjectURL(currentMediaUrl);
+                }
+
+                currentMediaBlob = blob;
+                currentMediaUrl = URL.createObjectURL(blob);
+                currentMediaFilename = filename;
+                currentMediaType = type;
+
+                const sizeMB = (blob.size / (1024 * 1024)).toFixed(2);
+                fileInfoText.textContent = `${filename} • ${sizeMB} MB`;
+
+                if (type === 'video') {
+                    previewTitle.innerHTML = '<span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span> Vídeo Light Painting';
+                    previewImage.classList.add('hidden');
+                    previewVideo.classList.remove('hidden');
+                    previewVideo.src = currentMediaUrl;
+                    previewVideo.play().catch(() => {});
+                } else {
+                    previewTitle.innerHTML = '<span class="w-2.5 h-2.5 rounded-full bg-neonCyan"></span> Captura Light Painting';
+                    previewVideo.pause();
+                    previewVideo.classList.add('hidden');
+                    previewImage.classList.remove('hidden');
+                    previewImage.src = currentMediaUrl;
+                }
+
+                previewModal.classList.remove('hidden');
+                previewModal.classList.add('flex');
+            }
+
+            function closePreviewModal() {
+                previewVideo.pause();
+                previewVideo.removeAttribute('src');
+                previewImage.removeAttribute('src');
+                previewModal.classList.add('hidden');
+                previewModal.classList.remove('flex');
+            }
+
+            closePreviewBtn.addEventListener('click', closePreviewModal);
+
+            // Descarga directa tradicional
+            function triggerDirectDownload() {
+                if (!currentMediaUrl) return;
+                const a = document.createElement('a');
+                a.href = currentMediaUrl;
+                a.download = currentMediaFilename;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                showToast('Descarga iniciada');
+            }
+
+            downloadBtn.addEventListener('click', triggerDirectDownload);
+
+            // Compartir / Guardar en carrete mediante Web Share API nativa (iOS Safari / Android Chrome)
+            shareBtn.addEventListener('click', async () => {
+                if (!currentMediaBlob) return;
+
+                try {
+                    const file = new File([currentMediaBlob], currentMediaFilename, {
+                        type: currentMediaBlob.type
+                    });
+
+                    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                        await navigator.share({
+                            files: [file],
+                            title: 'LightPaint Cam',
+                            text: 'Creado con LightPaint Cam'
+                        });
+                    } else {
+                        // Fallback automático a descarga directa si el navegador no soporta compartir archivos
+                        triggerDirectDownload();
+                    }
+                } catch (err) {
+                    // Ignorar si el usuario canceló el menú de compartir
+                    if (err.name !== 'AbortError') {
+                        console.warn('Error en Web Share API, usando descarga directa:', err);
+                        triggerDirectDownload();
+                    }
+                }
+            });
+
+            // -----------------------------------------------------------------
+            // 10. GESTIÓN DE CICLO DE VIDA (PAUSA EN SEGUNDO PLANO)
+            // -----------------------------------------------------------------
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden && isRecording) {
+                    stopRecording();
+                }
+            });
+        })();
+    </script>
+</body>
+</html>
