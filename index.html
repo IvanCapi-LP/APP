@@ -661,6 +661,22 @@
         <input id="thresholdSlider" type="range" min="40" max="245" step="1" value="115" />
       </div>
 
+      <div class="slider-group">
+        <div class="slider-header">
+          <span>ISO</span>
+          <span id="isoVal" class="slider-value">400</span>
+        </div>
+        <input id="isoSlider" type="range" min="100" max="3200" step="100" value="400" />
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-header">
+          <span>Exposición</span>
+          <span id="exposureVal" class="slider-value">0.0 EV</span>
+        </div>
+        <input id="exposureSlider" type="range" min="-2.0" max="2.0" step="0.1" value="0.0" />
+      </div>
+
       <div class="toggle-row">
         <span>Ignorar luces fijas del fondo</span>
         <label class="switch">
@@ -778,6 +794,10 @@
     const persistenceVal = document.getElementById("persistenceVal");
     const thresholdSlider = document.getElementById("thresholdSlider");
     const thresholdVal = document.getElementById("thresholdVal");
+    const isoSlider = document.getElementById("isoSlider");
+    const isoVal = document.getElementById("isoVal");
+    const exposureSlider = document.getElementById("exposureSlider");
+    const exposureVal = document.getElementById("exposureVal");
     const ignoreStaticBgToggle = document.getElementById("ignoreStaticBgToggle");
 
     const clearBtn = document.getElementById("clearBtn");
@@ -848,11 +868,41 @@
       thresholdVal.textContent = thresholdSlider.value;
     }
 
+    function updateIsoLabel() {
+      isoVal.textContent = isoSlider.value;
+    }
+
+    function updateExposureLabel() {
+      const ev = Number(exposureSlider.value);
+      const sign = ev > 0 ? "+" : "";
+      exposureVal.textContent = `${sign}${ev.toFixed(1)} EV`;
+    }
+
+    function computeCameraGain() {
+      const iso = Number(isoSlider.value);
+      const ev = Number(exposureSlider.value);
+      const isoFactor = iso / 400;
+      const evFactor = Math.pow(2, ev);
+      return Math.max(0.2, Math.min(8.0, isoFactor * evFactor));
+    }
+
+    function applyToneToContext(ctx) {
+      const gain = computeCameraGain();
+      const iso = Number(isoSlider.value);
+      const brightnessPct = Math.round(gain * 100);
+      const contrastBoost = iso > 800 ? Math.min(118, 100 + Math.round((iso - 800) / 160)) : 100;
+      ctx.filter = `brightness(${brightnessPct}%) contrast(${contrastBoost}%)`;
+    }
+
     updatePersistenceLabel();
     updateThresholdLabel();
+    updateIsoLabel();
+    updateExposureLabel();
 
     persistenceSlider.addEventListener("input", updatePersistenceLabel);
     thresholdSlider.addEventListener("input", updateThresholdLabel);
+    isoSlider.addEventListener("input", updateIsoLabel);
+    exposureSlider.addEventListener("input", updateExposureLabel);
 
     settingsBtn.addEventListener("click", () => {
       const isOpen = settingsDrawer.classList.toggle("open");
@@ -1168,7 +1218,10 @@
       const scaleY = outH / h;
       const pixelCount = w * h;
 
+      procCtx.save();
+      applyToneToContext(procCtx);
       procCtx.drawImage(videoEl, 0, 0, w, h);
+      procCtx.restore();
       const srcImg = procCtx.getImageData(0, 0, w, h);
       const src = srcImg.data;
 
@@ -1409,7 +1462,9 @@
 
           outCtx.save();
           outCtx.globalCompositeOperation = "source-over";
+          applyToneToContext(outCtx);
           outCtx.drawImage(videoEl, 0, 0, cw, ch);
+          outCtx.filter = "none";
 
           if (isRecording) {
             processLightPaintingFrame();
