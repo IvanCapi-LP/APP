@@ -708,9 +708,9 @@
           <circle cx="12" cy="13" r="4" />
         </svg>
       </div>
-      <h1 id="permTitle">Permiso de cámara requerido</h1>
+      <h1 id="permTitle">Permiso de cámara y micrófono</h1>
       <p id="permMessage">
-        Activa el acceso a la cámara y al micrófono para grabar vídeos con efecto Light Painting en tiempo real.
+        Activa el acceso conjunto a la cámara y al micrófono para grabar vídeos con efecto Light Painting en tiempo real.
       </p>
       <button id="retryPermBtn" class="primary-btn" type="button">Permitir cámara y micrófono</button>
     </section>
@@ -817,16 +817,17 @@
     let prevCentroids = [];
 
     let currentFacingMode = "environment";
-    let activeStream = null;
+    let videoStream = null;
     let audioStream = null;
     let isSwitchingCamera = false;
+    let isRequestingMedia = false;
 
     let isRecording = false;
     let mediaRecorder = null;
     let recordedChunks = [];
     let recordingStartTime = 0;
     let timerInterval = null;
-    let currentExportMime = "video/mp4";
+    let currentExportMime = "";
 
     let currentPreviewBlob = null;
     let currentPreviewFilename = "";
@@ -887,7 +888,7 @@
       ) {
         procH = nextH;
         procCanvas.width = PROC_W;
-        procCanvas.height = PROC_W ? nextH : 640;
+        procCanvas.height = nextH;
 
         strokeCanvas.width = PROC_W;
         strokeCanvas.height = nextH;
@@ -924,97 +925,177 @@
       showToast("Estelas limpiadas");
     });
 
-    function stopCurrentStream() {
-      if (activeStream) {
-        activeStream.getTracks().forEach((t) => t.stop());
-        activeStream = null;
-      }
-    }
-
-    async function ensureMicrophone() {
-      if (audioStream && audioStream.getAudioTracks().some((t) => t.readyState === "live")) {
-        return audioStream;
-      }
-      try {
-        audioStream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
-          },
-          video: false
+    function stopVideoStreamOnly() {
+      if (videoStream) {
+        videoStream.getTracks().forEach((t) => {
+          try { t.stop(); } catch {}
         });
-        return audioStream;
-      } catch {
-        return null;
+        videoStream = null;
       }
     }
 
-    async function initCamera(facingMode = currentFacingMode) {
-      if (isSwitchingCamera) return;
-      isSwitchingCamera = true;
+    function stopAllMediaStreams() {
+      stopVideoStreamOnly();
+      if (audioStream) {
+        audioStream.getTracks().forEach((t) => {
+          try { t.stop(); } catch {}
+        });
+        audioStream = null;
+      }
+    }
+
+    async function attachVideoStreamToElement(stream) {
+      videoStream = stream;
+      videoEl.srcObject = stream;
+      videoEl.muted = true;
+      videoEl.playsInline = true;
+      videoEl.setAttribute("playsinline", "");
+      videoEl.setAttribute("webkit-playsinline", "");
+
+      if (videoEl.readyState < 2) {
+        await new Promise((resolve) => {
+          let settled = false;
+          const done = () => {
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          };
+          videoEl.addEventListener("loadedmetadata", done, { once: true });
+          videoEl.addEventListener("canplay", done, { once: true });
+          setTimeout(done, 1200);
+        });
+      }
 
       try {
-        stopCurrentStream();
+        await videoEl.play();
+      } catch {
+        // En algunos dispositivos iOS/Android el play() puede resolverse tras el siguiente tick.
+      }
 
-        const constraints = {
-          audio: false,
-          video: {
-            facingMode: { ideal: facingMode },
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-            frameRate: { ideal: 30, max: 60 }
-          }
+      syncCanvasDimensions();
+    }
+
+    // Solicita cámara y micrófono juntos en una única llamada getUserMedia para evitar congelaciones.
+    async function requestCameraAndMic(facingMode = currentFacingMode, includeAudio = true) {
+      if (isRequestingMedia) {
+        return { ok: Boolean(videoStream && videoStream.active), error: null };
+      }
+      isRequestingMedia = true;
+
+      try {
+        const videoConstraint = {
+          facingMode: { ideal: facingMode },
+          width: { ideal: 1280, max: 1920 },
+          height: { ideal: 720, max: 1080 },
+          frameRate: { ideal: 30, max: 60 }
         };
 
-        let stream;
+        const audioConstraint = includeAudio
+          ? {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true
+            }
+          : false;
+
+        let combinedStream = null;
+
         try {
-          stream = await navigator.mediaDevices.getUserMedia(constraints);
-        } catch {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-            video: { facingMode }
+          combinedStream = await navigator.mediaDevices.getUserMedia({
+            video: videoConstraint,
+            audio: audioConstraint
           });
+        } catch (firstErr) {
+          // Si falla por restricciones exactas o falta de micro, reintenta de forma limpia sin congelar el flujo.
+          if (firstErr && (firstErr.name === "NotAllowedError" || firstErr.name === "PermissionDeniedError")) {
+            throw firstErr;
+          }
+          try {
+            combinedStream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode },
+              audio: includeAudio
+            });
+          } catch (secondErr) {
+            if (secondErr && (secondErr.name === "NotAllowedError" || secondErr.name === "PermissionDeniedError")) {
+              throw secondErr;
+            }
+            combinedStream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode },
+              audio: false
+            });
+          }
         }
 
-        activeStream = stream;
-        currentFacingMode = facingMode;
-        videoEl.srcObject = stream;
-        await videoEl.play();
-        syncCanvasDimensions();
+        const vTracks = combinedStream.getVideoTracks();
+        const aTracks = combinedStream.getAudioTracks();
 
+        if (!vTracks.length) {
+          throw new Error("No video track available");
+        }
+
+        stopAllMediaStreams();
+
+        const vOnlyStream = new MediaStream(vTracks);
+        await attachVideoStreamToElement(vOnlyStream);
+
+        if (aTracks.length > 0) {
+          audioStream = new MediaStream(aTracks);
+        } else {
+          audioStream = null;
+        }
+
+        currentFacingMode = facingMode;
         if (!isRecording) {
           clearLightTrails(false);
         }
 
         permissionScreen.classList.remove("visible");
+        return { ok: true, error: null };
       } catch (err) {
-        permissionScreen.classList.add("visible");
-        if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
-          permTitle.textContent = "Permiso denegado";
-          permMessage.textContent =
-            "Has bloqueado el acceso a la cámara. Habilita los permisos de cámara y micrófono en los ajustes de tu navegador y vuelve a intentarlo.";
-        } else if (err && err.name === "NotFoundError") {
-          permTitle.textContent = "Cámara no encontrada";
-          permMessage.textContent = "No se detectó ninguna cámara disponible en este dispositivo.";
-        } else {
-          permTitle.textContent = "Error al iniciar la cámara";
-          permMessage.textContent = "No se pudo abrir el flujo de vídeo. Verifica que la cámara no esté en uso por otra aplicación.";
-        }
+        return { ok: false, error: err };
       } finally {
-        isSwitchingCamera = false;
+        isRequestingMedia = false;
+      }
+    }
+
+    function showPermissionError(err) {
+      permissionScreen.classList.add("visible");
+      if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+        permTitle.textContent = "Permiso denegado";
+        permMessage.textContent =
+          "Has bloqueado el acceso a la cámara o al micrófono. Habilita ambos permisos en los ajustes del navegador y vuelve a intentarlo.";
+      } else if (err && err.name === "NotFoundError") {
+        permTitle.textContent = "Dispositivo no encontrado";
+        permMessage.textContent = "No se detectó una cámara o micrófono disponible en este dispositivo.";
+      } else {
+        permTitle.textContent = "Error de cámara o micrófono";
+        permMessage.textContent =
+          "No se pudo iniciar el acceso conjunto a cámara y micrófono. Comprueba que no estén ocupados por otra app.";
       }
     }
 
     switchCamBtn.addEventListener("click", async () => {
+      if (isSwitchingCamera || isRequestingMedia) return;
+      isSwitchingCamera = true;
       const nextMode = currentFacingMode === "environment" ? "user" : "environment";
-      await initCamera(nextMode);
-      showToast(nextMode === "environment" ? "Cámara trasera" : "Cámara frontal");
+      try {
+        const res = await requestCameraAndMic(nextMode, false);
+        if (res.ok) {
+          showToast(nextMode === "environment" ? "Cámara trasera" : "Cámara frontal");
+        } else {
+          showPermissionError(res.error);
+        }
+      } finally {
+        isSwitchingCamera = false;
+      }
     });
 
     retryPermBtn.addEventListener("click", async () => {
-      await ensureMicrophone();
-      await initCamera(currentFacingMode);
+      const res = await requestCameraAndMic(currentFacingMode, true);
+      if (!res.ok) {
+        showPermissionError(res.error);
+      }
     });
 
     // Filtra tonos de piel y reflectancias pasivas para conservar únicamente luz emitida directa.
@@ -1051,7 +1132,6 @@
           d[i + 3] = 0;
           continue;
         }
-        // Exposición constante: normaliza la intensidad al nivel activo de emisión sin acumular brillo extra.
         const targetPeak = Math.min(255, Math.max(150, maxC));
         const scale = targetPeak / maxC;
         d[i] = Math.min(255, Math.round(d[i] * scale));
@@ -1129,7 +1209,6 @@
       const emitImg = frameEmitCtx.createImageData(w, h);
       const emit = emitImg.data;
 
-      const activeMask = new Uint8Array(pixelCount);
       let sumX = 0;
       let sumY = 0;
       let sumR = 0;
@@ -1155,7 +1234,6 @@
 
         if (isSkinOrPassiveReflectance(r, g, b, maxC, minC)) continue;
 
-        // Conserva la gama cromática real evitando blanquear píxeles saturados.
         const preserveFactor = chroma > 45 ? 0.88 : 1.0;
         const outR = Math.min(255, Math.round(r * preserveFactor));
         const outG = Math.min(255, Math.round(g * preserveFactor));
@@ -1166,7 +1244,6 @@
         emit[idx + 2] = outB;
         emit[idx + 3] = 255;
 
-        activeMask[p] = 1;
         const x = p % w;
         const y = (p / w) | 0;
         sumX += x;
@@ -1177,14 +1254,12 @@
         activeCount++;
       }
 
-      // Descarta áreas muy amplias de luz difusa ambiental.
       if (activeCount > pixelCount * 0.22) {
         frameEmitCtx.clearRect(0, 0, w, h);
       } else {
         frameEmitCtx.putImageData(emitImg, 0, 0);
       }
 
-      // Retención temporal anti-parpadeo PWM para mantener la traza continua sin cortes negros.
       pwmHoldCtx.save();
       pwmHoldCtx.globalCompositeOperation = "source-over";
       pwmHoldCtx.globalAlpha = 0.72;
@@ -1225,7 +1300,10 @@
     }
 
     function renderLoop() {
-      if (videoEl.readyState >= 2) {
+      if (videoStream && videoEl.readyState >= 2) {
+        if (videoEl.paused) {
+          videoEl.play().catch(() => {});
+        }
         syncCanvasDimensions();
         const cw = outputCanvas.width;
         const ch = outputCanvas.height;
@@ -1252,6 +1330,7 @@
     }
 
     function pickSupportedVideoMimeType() {
+      if (typeof MediaRecorder === "undefined") return "";
       const candidates = [
         "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
         "video/mp4",
@@ -1260,44 +1339,81 @@
         "video/webm"
       ];
       for (const mime of candidates) {
-        if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(mime)) {
-          return mime;
-        }
+        try {
+          if (MediaRecorder.isTypeSupported(mime)) {
+            return mime;
+          }
+        } catch {}
       }
       return "";
     }
 
+    function createMediaRecorderInstance(stream, mime) {
+      const optionsList = [];
+      if (mime) {
+        optionsList.push({ mimeType: mime, videoBitsPerSecond: 4500000 });
+        optionsList.push({ mimeType: mime });
+      }
+      optionsList.push({ videoBitsPerSecond: 4500000 });
+      optionsList.push(undefined);
+
+      for (const opts of optionsList) {
+        try {
+          return opts ? new MediaRecorder(stream, opts) : new MediaRecorder(stream);
+        } catch {}
+      }
+      return null;
+    }
+
     async function startRecording() {
-      if (!activeStream) {
-        await initCamera(currentFacingMode);
-        if (!activeStream) return;
+      if (isRecording || isRequestingMedia) return;
+
+      // Garantiza cámara activa y permiso conjunto de cámara + micrófono sin tocar el flujo de vídeo en vivo.
+      if (!videoStream || !audioStream) {
+        const res = await requestCameraAndMic(currentFacingMode, true);
+        if (!res.ok) {
+          showPermissionError(res.error);
+          return;
+        }
       }
 
-      await ensureMicrophone();
-      syncCanvasDimensions();
+      if (!outputCanvas.width || !outputCanvas.height) {
+        syncCanvasDimensions();
+      }
+
+      if (typeof outputCanvas.captureStream !== "function") {
+        showToast("Tu navegador no soporta grabación de lienzo");
+        return;
+      }
+
       clearLightTrails(true);
 
       const canvasStream = outputCanvas.captureStream(30);
       const combinedTracks = [...canvasStream.getVideoTracks()];
 
       if (audioStream) {
-        const micTracks = audioStream.getAudioTracks().filter((t) => t.readyState === "live");
+        const micTracks = audioStream.getAudioTracks().filter((t) => t.readyState === "live" && t.enabled);
         combinedTracks.push(...micTracks);
       }
 
       const mixedStream = new MediaStream(combinedTracks);
       const chosenMime = pickSupportedVideoMimeType();
-      currentExportMime = chosenMime || "video/webm";
       recordedChunks = [];
 
-      try {
-        mediaRecorder = chosenMime
-          ? new MediaRecorder(mixedStream, { mimeType: chosenMime, videoBitsPerSecond: 6000000 })
-          : new MediaRecorder(mixedStream, { videoBitsPerSecond: 6000000 });
-      } catch {
-        mediaRecorder = new MediaRecorder(mixedStream);
-        currentExportMime = mediaRecorder.mimeType || "video/webm";
+      let recorder = createMediaRecorderInstance(mixedStream, chosenMime);
+      // Si falla al incluir pista de audio en algún navegador móvil, reintenta solo con vídeo del lienzo.
+      if (!recorder && combinedTracks.length > 1) {
+        const videoOnlyStream = new MediaStream(canvasStream.getVideoTracks());
+        recorder = createMediaRecorderInstance(videoOnlyStream, chosenMime);
       }
+
+      if (!recorder) {
+        showToast("No se pudo iniciar la grabación de vídeo");
+        return;
+      }
+
+      mediaRecorder = recorder;
+      currentExportMime = mediaRecorder.mimeType || chosenMime || "video/webm";
 
       mediaRecorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
@@ -1309,15 +1425,31 @@
         const finalMime = mediaRecorder.mimeType || currentExportMime || "video/webm";
         const ext = finalMime.includes("mp4") ? "mp4" : "webm";
         const blob = new Blob(recordedChunks, { type: finalMime });
-        openPreviewModal({
-          type: "video",
-          blob,
-          mime: finalMime,
-          filename: `lightpaint-${Date.now()}.${ext}`
-        });
+        if (blob.size > 0) {
+          openPreviewModal({
+            type: "video",
+            blob,
+            mime: finalMime,
+            filename: `lightpaint-${Date.now()}.${ext}`
+          });
+        } else {
+          showToast("No se capturaron datos de vídeo");
+        }
       };
 
-      mediaRecorder.start(250);
+      try {
+        mediaRecorder.start(250);
+      } catch {
+        // Algunos dispositivos iOS/Safari no aceptan timeslice en start() o requieren start() sin argumentos.
+        try {
+          mediaRecorder.start();
+        } catch {
+          showToast("Error al comenzar a grabar");
+          mediaRecorder = null;
+          return;
+        }
+      }
+
       isRecording = true;
       recordingStartTime = Date.now();
       recTimerEl.textContent = "00:00";
@@ -1344,7 +1476,12 @@
       clearBtn.disabled = true;
 
       if (mediaRecorder && mediaRecorder.state !== "inactive") {
-        mediaRecorder.stop();
+        try {
+          if (typeof mediaRecorder.requestData === "function") {
+            mediaRecorder.requestData();
+          }
+          mediaRecorder.stop();
+        } catch {}
       }
       clearLightTrails(false);
     }
@@ -1459,9 +1596,18 @@
 
     downloadFallbackBtn.addEventListener("click", triggerDirectDownload);
 
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && videoStream && videoEl.paused) {
+        videoEl.play().catch(() => {});
+      }
+    });
+
     window.addEventListener("DOMContentLoaded", async () => {
-      await initCamera("environment");
       requestAnimationFrame(renderLoop);
+      const res = await requestCameraAndMic("environment", true);
+      if (!res.ok) {
+        showPermissionError(res.error);
+      }
     });
   </script>
 </body>
