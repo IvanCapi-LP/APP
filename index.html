@@ -4,14 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>LightPaint Cam — Pintura de Luz en Vivo</title>
-    
+
     <!-- PWA & iOS Safari Meta Tags -->
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <meta name="apple-mobile-web-app-title" content="LightPaint Cam">
+    <meta name="apple-mobile-web-app-title" content="LightPaint">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="theme-color" content="#050508">
-    <meta name="description" content="Cámara PWA en tiempo real para grabar vídeos y fotos con efecto Light Painting continuo sin parpadeos.">
+    <meta name="description" content="Cámara PWA en tiempo real para grabar vídeos y fotos con efecto Light Painting.">
 
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -32,7 +32,7 @@
                     }
                 }
             }
-        }
+        };
     </script>
 
     <!-- Google Fonts: Inter -->
@@ -41,7 +41,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 
     <style>
-        /* Reset total y bloqueo de desplazamiento / rebote elástico */
+        /* Bloqueo total de scroll, márgenes y rebote elástico en iOS/Android */
         html, body {
             margin: 0;
             padding: 0;
@@ -56,7 +56,7 @@
             -webkit-user-select: none;
         }
 
-        /* Áreas seguras para notches y barras de gestos móviles */
+        /* Áreas seguras para notch y barra gestual inferior */
         .safe-top {
             padding-top: max(1rem, env(safe-area-inset-top));
         }
@@ -64,16 +64,16 @@
             padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
         }
 
-        /* Paneles translúcidos estilo cristal oscuro */
+        /* Paneles translúcidos minimalistas */
         .glass-panel {
-            background: rgba(10, 11, 18, 0.72);
+            background: rgba(10, 11, 18, 0.74);
             backdrop-filter: blur(18px);
             -webkit-backdrop-filter: blur(18px);
             border: 1px solid rgba(255, 255, 255, 0.12);
         }
 
         .glass-pill {
-            background: rgba(14, 16, 24, 0.74);
+            background: rgba(14, 16, 25, 0.76);
             backdrop-filter: blur(14px);
             -webkit-backdrop-filter: blur(14px);
             border: 1px solid rgba(255, 255, 255, 0.14);
@@ -85,7 +85,7 @@
             appearance: none;
             width: 100%;
             height: 6px;
-            background: rgba(255, 255, 255, 0.2);
+            background: rgba(255, 255, 255, 0.18);
             border-radius: 999px;
             outline: none;
         }
@@ -98,7 +98,7 @@
             border-radius: 50%;
             background: #ffffff;
             cursor: pointer;
-            box-shadow: 0 0 12px rgba(0, 245, 212, 0.85), 0 2px 6px rgba(0, 0, 0, 0.65);
+            box-shadow: 0 0 12px rgba(0, 245, 212, 0.8), 0 2px 6px rgba(0, 0, 0, 0.6);
             border: 2px solid #00f5d4;
             transition: transform 0.12s ease;
         }
@@ -113,11 +113,11 @@
             border-radius: 50%;
             background: #ffffff;
             cursor: pointer;
-            box-shadow: 0 0 12px rgba(0, 245, 212, 0.85), 0 2px 6px rgba(0, 0, 0, 0.65);
+            box-shadow: 0 0 12px rgba(0, 245, 212, 0.8), 0 2px 6px rgba(0, 0, 0, 0.6);
             border: 2px solid #00f5d4;
         }
 
-        /* Pulso de punto REC */
+        /* Pulso rojo REC */
         @keyframes recPulse {
             0%, 100% { opacity: 1; transform: scale(1); }
             50% { opacity: 0.35; transform: scale(0.85); }
@@ -126,7 +126,7 @@
             animation: recPulse 1.1s infinite ease-in-out;
         }
 
-        /* Destello de captura de foto */
+        /* Flash fotográfico */
         @keyframes cameraFlash {
             0% { opacity: 0.9; }
             100% { opacity: 0; }
@@ -138,21 +138,20 @@
 </head>
 <body class="relative font-sans antialiased">
 
-    <!-- Elemento de vídeo oculto que recibe el flujo en vivo de la cámara -->
+    <!-- Vídeo oculto de captura directa -->
     <video id="cameraVideo" playsinline autoplay muted class="hidden"></video>
 
-    <!-- Lienzo principal a pantalla completa (100dvh) -->
+    <!-- Lienzo principal a pantalla completa -->
     <canvas id="mainCanvas" class="fixed inset-0 w-full h-[100dvh] object-cover block z-0"></canvas>
 
-    <!-- Capa de flash para captura fotográfica -->
+    <!-- Capa de flash para fotografía -->
     <div id="flashOverlay" class="fixed inset-0 bg-white pointer-events-none opacity-0 z-30"></div>
 
     <!-- =====================================================================
-         PANTALLA DE BIENVENIDA / SOLICITUD DE PERMISOS
+         PANTALLA DE BIENVENIDA Y SOLICITUD DE PERMISOS
          ===================================================================== -->
     <div id="permissionScreen" class="fixed inset-0 z-40 flex flex-col items-center justify-center p-6 bg-obsidian/95 backdrop-blur-xl transition-opacity duration-300">
         <div class="max-w-sm w-full glass-panel rounded-3xl p-7 text-center shadow-2xl border border-white/15">
-            <!-- Icono vectorial de estela luminosa -->
             <div class="mx-auto mb-5 w-20 h-20 rounded-2xl bg-gradient-to-tr from-cyan-500/20 via-fuchsia-500/20 to-amber-400/20 border border-white/15 flex items-center justify-center shadow-lg">
                 <svg class="w-11 h-11 text-neonCyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
@@ -162,13 +161,13 @@
 
             <h1 class="text-2xl font-bold tracking-tight text-white mb-2">LightPaint Cam</h1>
             <p class="text-sm text-slate-300 leading-relaxed mb-6">
-                Entra en escena y dibuja en el aire con luces LED o linternas. El trazado continuo comienza exclusivamente al pulsar <strong class="text-white">Grabar</strong>, ignorando tu silueta y reflejos.
+                Encuadra tu escena en directo y pulsa <strong class="text-white">Grabar</strong> para capturar trazos continuos de luz LED en su color original sin estelas de fondo.
             </p>
 
-            <!-- Caja de error amigable si el usuario rechaza permisos o falla el hardware -->
+            <!-- Caja de error de permisos -->
             <div id="errorBox" class="hidden mb-5 p-3.5 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs text-left leading-relaxed">
                 <p class="font-semibold text-rose-300 mb-1">No se pudo acceder a la cámara</p>
-                <p id="errorText">Activa el permiso de cámara y micrófono en tu navegador y vuelve a intentarlo.</p>
+                <p id="errorText">Activa los permisos de cámara y micrófono en tu navegador e inténtalo de nuevo.</p>
             </div>
 
             <button id="startCameraBtn" class="w-full py-4 px-6 rounded-2xl font-semibold text-base text-obsidian bg-gradient-to-r from-neonCyan via-teal-300 to-emerald-300 hover:brightness-110 active:scale-[0.98] transition-all shadow-[0_0_25px_rgba(0,245,212,0.4)] flex items-center justify-center gap-2.5">
@@ -180,28 +179,28 @@
             </button>
 
             <p class="mt-4 text-[11px] text-slate-400">
-                Procesamiento 100% local en tiempo real. Compatible con iOS Safari y Android Chrome.
+                Procesamiento 100% local en tiempo real.
             </p>
         </div>
     </div>
 
     <!-- =====================================================================
-         INTERFAZ SUPERPUESTA DE CÁMARA (SIN CARTEL SUPERIOR IZQUIERDO)
+         HUD MINIMALISTA SUPERPUESTO (SIN CARTEL SUPERIOR IZQUIERDO)
          ===================================================================== -->
     <div id="cameraHUD" class="fixed inset-0 z-10 flex flex-col justify-between pointer-events-none opacity-0 transition-opacity duration-300">
-        
-        <!-- BARRA SUPERIOR: Sin cartel izquierdo; REC 00:00 centrado al grabar + botones arriba a la derecha -->
-        <header class="safe-top px-4 relative flex items-center justify-end min-h-[3.5rem] pointer-events-none">
+
+        <!-- BARRA SUPERIOR: Sin cartel izquierdo; REC centrado solo al grabar; botones a la derecha -->
+        <header class="safe-top px-4 relative flex items-center justify-end min-h-[3.5rem] pointer-events-auto">
             
-            <!-- Indicador REC 00:00 centrado arriba (visible SOLO durante la grabación) -->
-            <div id="recBadge" class="hidden pointer-events-auto absolute left-1/2 -translate-x-1/2 glass-pill px-4 py-1.5 rounded-full flex items-center gap-2 shadow-lg border border-rose-500/40">
+            <!-- Contador REC 00:00 centrado (visible únicamente durante la grabación) -->
+            <div id="recBadge" class="hidden absolute left-1/2 -translate-x-1/2 glass-pill px-4 py-1.5 rounded-full items-center gap-2 shadow-lg border border-rose-500/40">
                 <span class="w-2.5 h-2.5 rounded-full bg-rose-500 rec-dot"></span>
                 <span id="timerDisplay" class="font-mono text-xs font-bold tracking-wider text-white">REC 00:00</span>
             </div>
 
-            <!-- Botones discretos arriba a la derecha: Ajustes y Cambiar Cámara -->
-            <div class="flex items-center gap-2.5 pointer-events-auto">
-                <button id="toggleControlsBtn" aria-label="Mostrar u ocultar ajustes de luz" class="glass-pill w-11 h-11 rounded-full flex items-center justify-center text-white active:scale-90 transition-transform shadow-lg">
+            <!-- Botones superiores derecha: Ajustes y Cambiar Cámara -->
+            <div class="flex items-center gap-2.5">
+                <button id="toggleControlsBtn" aria-label="Ajustes de luz" class="glass-pill w-11 h-11 rounded-full flex items-center justify-center text-white active:scale-90 transition-transform shadow-lg">
                     <svg class="w-5 h-5 text-neonCyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                         <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
                         <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
@@ -220,12 +219,24 @@
             </div>
         </header>
 
-        <!-- ZONA INFERIOR ERGONÓMICA (USO CON UNA SOLA MANO) -->
+        <!-- ZONA INFERIOR ERGONÓMICA (PARA UNA SOLA MANO EN VERTICAL) -->
         <footer class="safe-bottom px-4 pt-2 flex flex-col gap-3.5 pointer-events-auto max-w-lg w-full mx-auto">
-            
-            <!-- Panel Desplegable de Ajustes de Light Painting -->
-            <div id="slidersPanel" class="hidden glass-panel rounded-3xl p-4 flex flex-col gap-3.5 shadow-2xl transition-all duration-200">
+
+            <!-- Panel de Ajustes de Light Painting -->
+            <div id="slidersPanel" class="glass-panel rounded-3xl p-4 flex flex-col gap-3.5 shadow-2xl transition-all duration-200">
                 
+                <!-- Interruptor: Ignorar fondo estático -->
+                <div class="flex items-center justify-between pb-2.5 border-b border-white/10">
+                    <div class="flex flex-col">
+                        <span class="text-xs font-semibold text-white">Ignorar fondo estático</span>
+                        <span class="text-[10px] text-slate-400">Evita acumular luces fijas de la habitación</span>
+                    </div>
+                    <label class="relative inline-flex items-center cursor-pointer">
+                        <input id="ignoreStaticBgToggle" type="checkbox" checked class="sr-only peer">
+                        <div class="w-11 h-6 bg-white/15 rounded-full peer peer-checked:bg-neonCyan transition-colors after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-5"></div>
+                    </label>
+                </div>
+
                 <!-- Deslizador 1: Persistencia de estela -->
                 <div class="flex flex-col gap-1.5">
                     <div class="flex items-center justify-between text-xs">
@@ -242,7 +253,7 @@
                     <input id="persistenceSlider" type="range" min="0" max="100" value="100" step="1" aria-label="Persistencia de estela">
                 </div>
 
-                <!-- Deslizador 2: Umbral de brillo / Sensibilidad de LED -->
+                <!-- Deslizador 2: Umbral de luz -->
                 <div class="flex flex-col gap-1.5">
                     <div class="flex items-center justify-between text-xs">
                         <span class="font-medium text-slate-200 flex items-center gap-1.5">
@@ -250,36 +261,20 @@
                                 <circle cx="12" cy="12" r="5"/>
                                 <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
                             </svg>
-                            Umbral / Sensibilidad LED
+                            Umbral de luz
                         </span>
                         <span id="thresholdValue" class="font-mono text-[11px] font-semibold text-neonAmber bg-amber-950/60 px-2 py-0.5 rounded-md border border-amber-500/30">
                             74%
                         </span>
                     </div>
-                    <input id="thresholdSlider" type="range" min="25" max="96" value="74" step="1" aria-label="Umbral de brillo y sensibilidad de LED">
-                </div>
-
-                <!-- Deslizador 3: Continuidad / Anti-parpadeo PWM -->
-                <div class="flex flex-col gap-1.5">
-                    <div class="flex items-center justify-between text-xs">
-                        <span class="font-medium text-slate-200 flex items-center gap-1.5">
-                            <svg class="w-3.5 h-3.5 text-neonPink" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                                <path d="M3 12c3-5 6-5 9 0s6 5 9 0"/>
-                            </svg>
-                            Continuidad / Anti-parpadeo
-                        </span>
-                        <span id="continuityValue" class="font-mono text-[11px] font-semibold text-neonPink bg-pink-950/60 px-2 py-0.5 rounded-md border border-pink-500/30">
-                            Máxima (100%)
-                        </span>
-                    </div>
-                    <input id="continuitySlider" type="range" min="0" max="100" value="100" step="1" aria-label="Continuidad y anti-parpadeo">
+                    <input id="thresholdSlider" type="range" min="25" max="98" value="74" step="1" aria-label="Umbral de luz">
                 </div>
             </div>
 
-            <!-- Barra Principal de Acción: Limpiar Luz | Grabar Vídeo | Capturar Foto -->
+            <!-- Barra Principal de Acción: Limpiar luz | Grabar | Foto -->
             <div class="flex items-center justify-around px-2 py-1">
-                
-                <!-- Botón Izquierdo: Limpiar Luz -->
+
+                <!-- Botón Limpiar luz -->
                 <button id="clearLightBtn" class="flex flex-col items-center gap-1 group active:scale-90 transition-transform">
                     <div class="glass-pill w-14 h-14 rounded-full flex items-center justify-center text-slate-100 group-hover:border-neonCyan/50 shadow-lg">
                         <svg class="w-6 h-6 text-neonCyan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -291,7 +286,7 @@
                     <span class="text-[11px] font-medium text-slate-300 drop-shadow">Limpiar luz</span>
                 </button>
 
-                <!-- Botón Central: Iniciar / Detener Grabación de Vídeo -->
+                <!-- Botón Central Grabar / Detener -->
                 <button id="recordBtn" aria-label="Iniciar o detener grabación" class="relative flex flex-col items-center gap-1 active:scale-95 transition-transform">
                     <div id="recordOuterRing" class="w-20 h-20 rounded-full border-[4px] border-white flex items-center justify-center p-1.5 shadow-[0_0_25px_rgba(0,0,0,0.65)] transition-colors duration-200">
                         <div id="recordInnerShape" class="w-full h-full rounded-full bg-rose-600 transition-all duration-200 shadow-inner"></div>
@@ -299,7 +294,7 @@
                     <span id="recordLabel" class="text-[11px] font-semibold text-white drop-shadow">Grabar</span>
                 </button>
 
-                <!-- Botón Derecho: Capturar Foto -->
+                <!-- Botón Capturar Foto -->
                 <button id="capturePhotoBtn" class="flex flex-col items-center gap-1 group active:scale-90 transition-transform">
                     <div class="glass-pill w-14 h-14 rounded-full flex items-center justify-center text-slate-100 group-hover:border-white/50 shadow-lg">
                         <svg class="w-6 h-6 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -315,7 +310,7 @@
     </div>
 
     <!-- =====================================================================
-         MODAL DE VISTA PREVIA, GUARDADO Y COMPARTICIÓN MÓVIL
+         MODAL DE VISTA PREVIA, DESCARGA Y COMPARTICIÓN MÓVIL
          ===================================================================== -->
     <div id="previewModal" class="fixed inset-0 z-50 hidden flex-col bg-obsidian/95 backdrop-blur-2xl safe-top safe-bottom p-4">
         <div class="flex items-center justify-between pb-3">
@@ -364,18 +359,18 @@
     </div>
 
     <!-- =====================================================================
-         MOTOR DE PROCESAMIENTO LIGHT PAINTING (ANTI-PIEL, ANTI-PWM, TRAZO CONTINUO)
+         MOTOR DE PROCESAMIENTO DE VÍDEO, AISLAMIENTO DE LUZ Y PWA
          ===================================================================== -->
     <script>
         (() => {
             'use strict';
 
             // -----------------------------------------------------------------
-            // 1. MANIFIESTO PWA DINÁMICO E ICONO INLINE
+            // 1. CONFIGURACIÓN PWA (MANIFEST + ICONO SVG + SERVICE WORKER INLINE)
             // -----------------------------------------------------------------
             function setupPWA() {
                 try {
-                    const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#050508"/><circle cx="256" cy="256" r="140" fill="none" stroke="#00f5d4" stroke-width="24" stroke-dasharray="180 60"/><circle cx="256" cy="256" r="80" fill="none" stroke="#ff007f" stroke-width="20" stroke-dasharray="120 40"/><circle cx="256" cy="256" r="28" fill="#ffffff"/></svg>`;
+                    const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#050508"/><circle cx="256" cy="256" r="145" fill="none" stroke="#00f5d4" stroke-width="26" stroke-dasharray="190 60"/><circle cx="256" cy="256" r="85" fill="none" stroke="#ff007f" stroke-width="22" stroke-dasharray="130 45"/><circle cx="256" cy="256" r="28" fill="#ffffff"/></svg>`;
                     const iconUrl = 'data:image/svg+xml;base64,' + btoa(svgIcon);
 
                     const appleIcon = document.createElement('link');
@@ -402,32 +397,41 @@
                     manifestLink.rel = 'manifest';
                     manifestLink.href = URL.createObjectURL(manifestBlob);
                     document.head.appendChild(manifestLink);
+
+                    // Service Worker mínimo en Blob para cumplir criterios PWA offline/instalable
+                    if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+                        const swCode = `
+                            self.addEventListener('install', (e) => self.skipWaiting());
+                            self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+                            self.addEventListener('fetch', (e) => {
+                                e.respondWith(fetch(e.request).catch(() => new Response('', { status: 200 })));
+                            });
+                        `;
+                        const swBlob = new Blob([swCode], { type: 'application/javascript' });
+                        navigator.serviceWorker.register(URL.createObjectURL(swBlob)).catch(() => {});
+                    }
                 } catch (err) {
-                    console.warn('No se pudo generar el manifest PWA:', err);
+                    console.warn('PWA init warning:', err);
                 }
             }
             setupPWA();
 
             // -----------------------------------------------------------------
-            // 2. REFERENCIAS AL DOM Y LIENZOS DE PROCESAMIENTO
+            // 2. REFERENCIAS AL DOM Y LIENZOS OFFSCREEN
             // -----------------------------------------------------------------
             const videoEl = document.getElementById('cameraVideo');
             const mainCanvas = document.getElementById('mainCanvas');
             const mainCtx = mainCanvas.getContext('2d', { alpha: false, desynchronized: true });
 
-            // Lienzo acumulador permanente de las estelas luminosas
+            // Lienzo acumulador de estelas de luz a resolución nativa
             const trailCanvas = document.createElement('canvas');
             const trailCtx = trailCanvas.getContext('2d', { alpha: false });
 
-            // Lienzo de extracción de emisores de luz en tiempo real
-            const brightCanvas = document.createElement('canvas');
-            const brightCtx = brightCanvas.getContext('2d', { willReadFrequently: true });
+            // Lienzo de análisis de píxeles a escala optimizada (50%) para 60fps fluidos
+            const procCanvas = document.createElement('canvas');
+            const procCtx = procCanvas.getContext('2d', { willReadFrequently: true });
 
-            // Lienzo puente del fotograma anterior (para interpolación sub-fotograma y anti-parpadeo)
-            const prevBrightCanvas = document.createElement('canvas');
-            const prevBrightCtx = prevBrightCanvas.getContext('2d', { alpha: false });
-
-            // Elementos UI
+            // Controles UI
             const permissionScreen = document.getElementById('permissionScreen');
             const startCameraBtn = document.getElementById('startCameraBtn');
             const errorBox = document.getElementById('errorBox');
@@ -436,9 +440,18 @@
             const flashOverlay = document.getElementById('flashOverlay');
             const toastBanner = document.getElementById('toastBanner');
 
-            const switchCameraBtn = document.getElementById('switchCameraBtn');
+            const recBadge = document.getElementById('recBadge');
+            const timerDisplay = document.getElementById('timerDisplay');
             const toggleControlsBtn = document.getElementById('toggleControlsBtn');
+            const switchCameraBtn = document.getElementById('switchCameraBtn');
             const slidersPanel = document.getElementById('slidersPanel');
+
+            const ignoreStaticBgToggle = document.getElementById('ignoreStaticBgToggle');
+            const persistenceSlider = document.getElementById('persistenceSlider');
+            const persistenceValue = document.getElementById('persistenceValue');
+            const thresholdSlider = document.getElementById('thresholdSlider');
+            const thresholdValue = document.getElementById('thresholdValue');
+
             const clearLightBtn = document.getElementById('clearLightBtn');
             const recordBtn = document.getElementById('recordBtn');
             const recordOuterRing = document.getElementById('recordOuterRing');
@@ -446,17 +459,7 @@
             const recordLabel = document.getElementById('recordLabel');
             const capturePhotoBtn = document.getElementById('capturePhotoBtn');
 
-            const recBadge = document.getElementById('recBadge');
-            const timerDisplay = document.getElementById('timerDisplay');
-
-            const persistenceSlider = document.getElementById('persistenceSlider');
-            const persistenceValue = document.getElementById('persistenceValue');
-            const thresholdSlider = document.getElementById('thresholdSlider');
-            const thresholdValue = document.getElementById('thresholdValue');
-            const continuitySlider = document.getElementById('continuitySlider');
-            const continuityValue = document.getElementById('continuityValue');
-
-            // Modal de Vista Previa
+            // Modal Vista Previa
             const previewModal = document.getElementById('previewModal');
             const previewTitle = document.getElementById('previewTitle');
             const closePreviewBtn = document.getElementById('closePreviewBtn');
@@ -466,39 +469,43 @@
             const downloadBtn = document.getElementById('downloadBtn');
             const shareBtn = document.getElementById('shareBtn');
 
-            // Variables de Estado
+            // -----------------------------------------------------------------
+            // 3. VARIABLES DE ESTADO Y BUFFERS DE PROCESAMIENTO
+            // -----------------------------------------------------------------
             let currentStream = null;
             let facingMode = 'environment';
             let isRunning = false;
 
-            // Parámetros de Light Painting
-            let persistencePercent = 100;  // 100 = infinita, 0 = desvanecimiento rápido
-            let brightnessThreshold = 74;  // Umbral de aislamiento de luz (25 - 96)
-            let continuityPercent = 100;   // Puenteo sub-fotograma y anti-PWM (0 - 100)
+            // Ajustes del usuario
+            let ignoreStaticBg = true;
+            let persistencePercent = 100;
+            let brightnessThreshold = 74;
 
-            // Estado de Rastreo de Focos Luminosos (para traza 100% continua sin espacios negros)
-            let prevBlobs = [];
-            let pwmMemoryBlobs = [];
-            let hasPrevFrame = false;
-
-            // Estado de Grabación
+            // Estado de grabación (el pintado SOLO ocurre cuando isRecording === true)
             let mediaRecorder = null;
             let recordedChunks = [];
             let isRecording = false;
             let recordStartTime = 0;
             let timerInterval = null;
 
-            // Archivo en Vista Previa
+            // Buffers de aislamiento de fondo estático, anti-PWM y rastreo continuo
+            let bgBaselineMax = null;      // Uint8Array: brillo máximo basal de cada píxel de la habitación
+            let bgCalibrationFrames = 0;   // Primeros fotogramas al pulsar Grabar para calibrar fondo
+            let pwmMemoryRgb = null;       // Uint8Array: retención de 2 fotogramas contra parpadeo PWM de LEDs
+            let pwmHoldFrames = null;      // Uint8Array: contador de vida anti-parpadeo
+            let prevBlobs = [];            // Lista de focos luminosos detectados en el fotograma anterior
+
+            // Archivo multimedia actual en vista previa
             let currentMediaBlob = null;
             let currentMediaUrl = null;
             let currentMediaFilename = '';
 
             // -----------------------------------------------------------------
-            // 3. UTILIDADES DE INTERFAZ Y FORMATEO
+            // 4. UTILIDADES UI
             // -----------------------------------------------------------------
             let toastTimeout = null;
-            function showToast(message) {
-                toastBanner.textContent = message;
+            function showToast(msg) {
+                toastBanner.textContent = msg;
                 toastBanner.classList.remove('opacity-0', '-translate-y-2');
                 toastBanner.classList.add('opacity-100', 'translate-y-0');
                 clearTimeout(toastTimeout);
@@ -509,39 +516,35 @@
             }
 
             function formatDuration(ms) {
-                const totalSeconds = Math.floor(ms / 1000);
-                const mins = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
-                const secs = String(totalSeconds % 60).padStart(2, '0');
+                const totalSec = Math.floor(ms / 1000);
+                const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+                const secs = String(totalSec % 60).padStart(2, '0');
                 return `REC ${mins}:${secs}`;
             }
 
-            function getTimestampName(prefix, ext) {
+            function getTimestampFilename(prefix, ext) {
                 const now = new Date();
-                const pad = (n) => String(n).padStart(2, '0');
-                const dateStr = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-                return `${prefix}_${dateStr}.${ext}`;
+                const p = (n) => String(n).padStart(2, '0');
+                return `${prefix}_${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.${ext}`;
             }
 
             // -----------------------------------------------------------------
-            // 4. ACCESO A CÁMARA Y MICRÓFONO (COMPATIBLE iOS SAFARI Y ANDROID)
+            // 5. ACCESO A CÁMARA Y MICRÓFONO + DIMENSIONADO DE LIENZOS
             // -----------------------------------------------------------------
-            async function initCamera(targetFacingMode = 'environment') {
+            async function initCamera(targetFacing = 'environment') {
                 try {
                     errorBox.classList.add('hidden');
                     startCameraBtn.disabled = true;
                     startCameraBtn.querySelector('span').textContent = 'Iniciando cámara...';
 
                     if (currentStream) {
-                        currentStream.getTracks().forEach(track => track.stop());
+                        currentStream.getTracks().forEach(t => t.stop());
                     }
 
                     const constraints = {
-                        audio: {
-                            echoCancellation: true,
-                            noiseSuppression: true
-                        },
+                        audio: { echoCancellation: true, noiseSuppression: true },
                         video: {
-                            facingMode: { ideal: targetFacingMode },
+                            facingMode: { ideal: targetFacing },
                             width: { ideal: 1280 },
                             height: { ideal: 720 },
                             frameRate: { ideal: 60, min: 24 }
@@ -550,15 +553,14 @@
 
                     try {
                         currentStream = await navigator.mediaDevices.getUserMedia(constraints);
-                    } catch (audioErr) {
-                        // Fallback si el usuario deniega micrófono pero permite cámara
+                    } catch (fallbackErr) {
                         currentStream = await navigator.mediaDevices.getUserMedia({
                             audio: false,
-                            video: { facingMode: { ideal: targetFacingMode } }
+                            video: { facingMode: targetFacing }
                         });
                     }
 
-                    facingMode = targetFacingMode;
+                    facingMode = targetFacing;
                     videoEl.srcObject = currentStream;
 
                     await new Promise((resolve) => {
@@ -567,8 +569,8 @@
                         };
                     });
 
-                    setupCanvasDimensions();
-                    clearTrails(false);
+                    setupCanvasBuffers();
+                    resetLightPaintingState(false);
 
                     permissionScreen.classList.add('opacity-0', 'pointer-events-none');
                     cameraHUD.classList.remove('opacity-0');
@@ -578,22 +580,22 @@
                         requestAnimationFrame(renderLoop);
                     }
                 } catch (err) {
-                    console.error('Error al iniciar cámara:', err);
+                    console.error('Error de cámara:', err);
                     startCameraBtn.disabled = false;
                     startCameraBtn.querySelector('span').textContent = 'Reintentar acceso';
                     errorBox.classList.remove('hidden');
 
                     if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-                        errorText.textContent = 'Permiso denegado. Habilita el acceso a la cámara en los ajustes de tu navegador y pulsa Reintentar.';
-                    } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-                        errorText.textContent = 'No se encontró ninguna cámara disponible en este dispositivo.';
+                        errorText.textContent = 'Permiso denegado. Permite el acceso a la cámara en los ajustes del navegador y pulsa Reintentar.';
+                    } else if (err.name === 'NotFoundError') {
+                        errorText.textContent = 'No se encontró ninguna cámara en este dispositivo.';
                     } else {
-                        errorText.textContent = `No se pudo iniciar el vídeo (${err.message || err.name}). Asegúrate de abrir la página mediante HTTPS.`;
+                        errorText.textContent = `Error al iniciar la cámara (${err.message || err.name}). Asegúrate de usar HTTPS.`;
                     }
                 }
             }
 
-            function setupCanvasDimensions() {
+            function setupCanvasBuffers() {
                 const vw = videoEl.videoWidth || 1280;
                 const vh = videoEl.videoHeight || 720;
 
@@ -603,225 +605,182 @@
                 trailCanvas.width = vw;
                 trailCanvas.height = vh;
 
-                // Buffer optimizado a 50% de resolución para procesar cada píxel a 60fps sin caída de fotogramas
-                const scale = 0.5;
-                const bw = Math.max(320, Math.floor(vw * scale));
-                const bh = Math.max(240, Math.floor(vh * scale));
+                const bw = Math.max(320, Math.floor(vw * 0.5));
+                const bh = Math.max(240, Math.floor(vh * 0.5));
+                procCanvas.width = bw;
+                procCanvas.height = bh;
 
-                brightCanvas.width = bw;
-                brightCanvas.height = bh;
-
-                prevBrightCanvas.width = bw;
-                prevBrightCanvas.height = bh;
+                const totalPixels = bw * bh;
+                bgBaselineMax = new Uint8Array(totalPixels);
+                pwmMemoryRgb = new Uint8Array(totalPixels * 3);
+                pwmHoldFrames = new Uint8Array(totalPixels);
             }
 
-            window.addEventListener('resize', () => {
-                if (videoEl.videoWidth && !isRecording) {
-                    setupCanvasDimensions();
-                }
-            });
-
-            // -----------------------------------------------------------------
-            // 5. LIMPIEZA DE ESTELAS Y MEMORIA DE RASTREO
-            // -----------------------------------------------------------------
-            function clearTrails(notify = true) {
+            // Reinicia el lienzo acumulador, la calibración de fondo y la memoria PWM
+            function resetLightPaintingState(notify = true, recalibrateBg = true) {
                 trailCtx.globalCompositeOperation = 'source-over';
                 trailCtx.fillStyle = '#000000';
                 trailCtx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
 
-                prevBrightCtx.globalCompositeOperation = 'source-over';
-                prevBrightCtx.fillStyle = '#000000';
-                prevBrightCtx.fillRect(0, 0, prevBrightCanvas.width, prevBrightCanvas.height);
-
+                if (pwmMemoryRgb) pwmMemoryRgb.fill(0);
+                if (pwmHoldFrames) pwmHoldFrames.fill(0);
                 prevBlobs = [];
-                pwmMemoryBlobs = [];
-                hasPrevFrame = false;
+
+                if (recalibrateBg && bgBaselineMax) {
+                    bgBaselineMax.fill(0);
+                    bgCalibrationFrames = 5; // Captura el fondo estático durante los primeros 5 fotogramas
+                }
 
                 if (notify) showToast('Estela de luz borrada');
             }
 
             // -----------------------------------------------------------------
-            // 6. DETECCIÓN DE FOCOS LUMINOSOS Y RASTREO CONTINUO SUB-FOTOGRAMA
+            // 6. DETECCIÓN DE CENTROIDES E INTERPOLACIÓN CONTINUA SIN HUECOS
             // -----------------------------------------------------------------
-            function detectLightBlobs(data, width, height) {
+            function detectLightBlobs(data, bw, bh) {
+                // Muestreo en rejilla rápida (paso de 2 píxeles) para agrupar focos LED activos
+                const visited = new Uint8Array(bw * bh);
                 const blobs = [];
-                const cellSize = 14; // Rejilla espacial rápida para localizar emisores activos
-                const cols = Math.ceil(width / cellSize);
-                const rows = Math.ceil(height / cellSize);
-                const activeGrid = new Array(cols * rows).fill(null);
 
-                for (let gy = 0; gy < rows; gy++) {
-                    const yStart = gy * cellSize;
-                    const yEnd = Math.min(height, yStart + cellSize);
-                    for (let gx = 0; gx < cols; gx++) {
-                        const xStart = gx * cellSize;
-                        const xEnd = Math.min(width, xStart + cellSize);
+                for (let y = 2; y < bh - 2; y += 2) {
+                    for (let x = 2; x < bw - 2; x += 2) {
+                        const idx = y * bw + x;
+                        if (visited[idx]) continue;
 
-                        let count = 0;
-                        let sumX = 0;
-                        let sumY = 0;
-                        let maxR = 0;
-                        let maxG = 0;
-                        let maxB = 0;
+                        const p = idx * 4;
+                        const r = data[p];
+                        const g = data[p + 1];
+                        const b = data[p + 2];
+                        if ((r | g | b) === 0) continue;
 
-                        for (let y = yStart; y < yEnd; y += 2) {
-                            const rowOffset = y * width * 4;
-                            for (let x = xStart; x < xEnd; x += 2) {
-                                const idx = rowOffset + x * 4;
-                                const r = data[idx];
-                                const g = data[idx + 1];
-                                const b = data[idx + 2];
+                        // Flood-fill acotado para obtener centroide, radio real y color dominante
+                        let sumX = 0, sumY = 0, count = 0;
+                        let maxR = r, maxG = g, maxB = b;
+                        let minX = x, maxX = x, minY = y, maxY = y;
 
-                                if (r > 0 || g > 0 || b > 0) {
-                                    count++;
-                                    sumX += x;
-                                    sumY += y;
-                                    if (r > maxR) maxR = r;
-                                    if (g > maxG) maxG = g;
-                                    if (b > maxB) maxB = b;
-                                }
-                            }
-                        }
+                        const stack = [idx];
+                        visited[idx] = 1;
 
-                        if (count > 0) {
-                            activeGrid[gy * cols + gx] = {
-                                x: sumX / count,
-                                y: sumY / count,
-                                count: count * 4, // Compensar el paso de muestreo 2x2
-                                r: maxR,
-                                g: maxG,
-                                b: maxB
-                            };
-                        }
-                    }
-                }
+                        while (stack.length > 0 && count < 350) {
+                            const curr = stack.pop();
+                            const cy = (curr / bw) | 0;
+                            const cx = curr - cy * bw;
+                            const cp = curr * 4;
 
-                // Agrupar celdas vecinas conectadas en focos únicos con su tamaño real y color exacto
-                const visited = new Uint8Array(cols * rows);
-                for (let i = 0; i < activeGrid.length; i++) {
-                    if (!activeGrid[i] || visited[i]) continue;
+                            const cr = data[cp];
+                            const cg = data[cp + 1];
+                            const cb = data[cp + 2];
 
-                    const queue = [i];
-                    visited[i] = 1;
+                            if (cr > maxR) maxR = cr;
+                            if (cg > maxG) maxG = cg;
+                            if (cb > maxB) maxB = cb;
 
-                    let totalWeight = 0;
-                    let wx = 0;
-                    let wy = 0;
-                    let r = 0, g = 0, b = 0;
+                            sumX += cx;
+                            sumY += cy;
+                            count++;
 
-                    while (queue.length > 0) {
-                        const curr = queue.shift();
-                        const cell = activeGrid[curr];
-                        const cx = curr % cols;
-                        const cy = Math.floor(curr / cols);
+                            if (cx < minX) minX = cx;
+                            if (cx > maxX) maxX = cx;
+                            if (cy < minY) minY = cy;
+                            if (cy > maxY) maxY = cy;
 
-                        totalWeight += cell.count;
-                        wx += cell.x * cell.count;
-                        wy += cell.y * cell.count;
-                        if (cell.r > r) r = cell.r;
-                        if (cell.g > g) g = cell.g;
-                        if (cell.b > b) b = cell.b;
+                            // Vecinos en paso 2
+                            const neighbors = [
+                                cy > 2 ? curr - bw * 2 : -1,
+                                cy < bh - 3 ? curr + bw * 2 : -1,
+                                cx > 2 ? curr - 2 : -1,
+                                cx < bw - 3 ? curr + 2 : -1
+                            ];
 
-                        for (let dy = -1; dy <= 1; dy++) {
-                            for (let dx = -1; dx <= 1; dx++) {
-                                const nx = cx + dx;
-                                const ny = cy + dy;
-                                if (nx >= 0 && nx < cols && ny >= 0 && ny < rows) {
-                                    const nIdx = ny * cols + nx;
-                                    if (activeGrid[nIdx] && !visited[nIdx]) {
+                            for (let n = 0; n < 4; n++) {
+                                const nIdx = neighbors[n];
+                                if (nIdx >= 0 && !visited[nIdx]) {
+                                    const np = nIdx * 4;
+                                    if ((data[np] | data[np + 1] | data[np + 2]) !== 0) {
                                         visited[nIdx] = 1;
-                                        queue.push(nIdx);
+                                        stack.push(nIdx);
                                     }
                                 }
                             }
                         }
+
+                        if (count >= 1) {
+                            const radius = Math.max(1.5, Math.max(maxX - minX, maxY - minY) * 0.55);
+                            blobs.push({
+                                x: sumX / count,
+                                y: sumY / count,
+                                radius,
+                                r: maxR,
+                                g: maxG,
+                                b: maxB
+                            });
+                        }
                     }
-
-                    // Calcular radio equivalente al área real emitida por el LED
-                    const radius = Math.max(1.8, Math.min(28, Math.sqrt(totalWeight / Math.PI)));
-                    blobs.push({
-                        x: wx / totalWeight,
-                        y: wy / totalWeight,
-                        radius,
-                        r,
-                        g,
-                        b,
-                        missedFrames: 0
-                    });
                 }
-
                 return blobs;
             }
 
-            // Conectar posiciones entre fotogramas mediante trazos continuos interpolados
-            function drawContinuousBridges(ctx, sourceBlobs, targetBlobs, scaleX, scaleY, strength) {
-                if (strength <= 0 || sourceBlobs.length === 0 || targetBlobs.length === 0) return;
+            function bridgeFastMotionTrails(currBlobs, bw, bh, fullW, fullH) {
+                if (prevBlobs.length === 0 || currBlobs.length === 0) {
+                    prevBlobs = currBlobs;
+                    return;
+                }
 
-                const maxDist = Math.max(brightCanvas.width, brightCanvas.height) * (0.18 + strength * 0.25);
+                const scaleX = fullW / bw;
+                const scaleY = fullH / bh;
+                const maxDist = Math.hypot(bw, bh) * 0.28; // Distancia máxima plausible entre 2 fotogramas
 
-                ctx.save();
-                ctx.globalCompositeOperation = 'lighten';
-                ctx.lineCap = 'round';
-                ctx.lineJoin = 'round';
+                trailCtx.save();
+                trailCtx.globalCompositeOperation = 'lighten';
+                trailCtx.lineCap = 'round';
+                trailCtx.lineJoin = 'round';
 
-                for (let i = 0; i < targetBlobs.length; i++) {
-                    const curr = targetBlobs[i];
+                for (let i = 0; i < currBlobs.length; i++) {
+                    const curr = currBlobs[i];
                     let bestPrev = null;
                     let bestScore = Infinity;
 
-                    for (let j = 0; j < sourceBlobs.length; j++) {
-                        const prev = sourceBlobs[j];
-                        const dx = curr.x - prev.x;
-                        const dy = curr.y - prev.y;
-                        const dist = Math.hypot(dx, dy);
+                    for (let j = 0; j < prevBlobs.length; j++) {
+                        const prev = prevBlobs[j];
+                        const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+                        if (dist > maxDist) continue;
 
-                        // Afinidad cromática para no cruzar dos LEDs de colores distintos
+                        // Similitud cromática para no unir dos LEDs de distinto color
                         const colorDiff = Math.abs(curr.r - prev.r) + Math.abs(curr.g - prev.g) + Math.abs(curr.b - prev.b);
-                        const score = dist + colorDiff * 0.12;
+                        if (colorDiff > 210) continue;
 
-                        if (dist < maxDist && score < bestScore) {
+                        const score = dist + colorDiff * 0.25;
+                        if (score < bestScore) {
                             bestScore = score;
                             bestPrev = prev;
                         }
                     }
 
+                    // Si el LED se movió rápido dejando un hueco entre T-1 y T, interpolar un trazo continuo
                     if (bestPrev) {
-                        const x1 = bestPrev.x * scaleX;
-                        const y1 = bestPrev.y * scaleY;
-                        const x2 = curr.x * scaleX;
-                        const y2 = curr.y * scaleY;
-                        const dist = Math.hypot(x2 - x1, y2 - y1);
+                        const dist = Math.hypot(curr.x - bestPrev.x, curr.y - bestPrev.y);
+                        if (dist > 1.2) {
+                            const avgR = Math.round((curr.r + bestPrev.r) * 0.5);
+                            const avgG = Math.round((curr.g + bestPrev.g) * 0.5);
+                            const avgB = Math.round((curr.b + bestPrev.b) * 0.5);
+                            const lineWidth = Math.max(2, ((curr.radius + bestPrev.radius) * 0.5) * scaleX * 1.45);
 
-                        // Solo interpolar si el LED se movió lo suficiente como para dejar hueco entre fotogramas
-                        if (dist > 1.5) {
-                            const avgRadius = ((bestPrev.radius + curr.radius) * 0.5) * ((scaleX + scaleY) * 0.5);
-                            const lineWidth = Math.max(2.5, avgRadius * 1.75);
-
-                            // Mezcla cromática fiel entre el color del fotograma anterior y el actual
-                            const mr = Math.round((bestPrev.r + curr.r) * 0.5);
-                            const mg = Math.round((bestPrev.g + curr.g) * 0.5);
-                            const mb = Math.round((bestPrev.b + curr.b) * 0.5);
-
-                            const grad = ctx.createLinearGradient(x1, y1, x2, y2);
-                            grad.addColorStop(0, `rgba(${bestPrev.r}, ${bestPrev.g}, ${bestPrev.b}, ${strength})`);
-                            grad.addColorStop(0.5, `rgba(${mr}, ${mg}, ${mb}, ${strength})`);
-                            grad.addColorStop(1, `rgba(${curr.r}, ${curr.g}, ${curr.b}, ${strength})`);
-
-                            ctx.strokeStyle = grad;
-                            ctx.lineWidth = lineWidth;
-                            ctx.beginPath();
-                            ctx.moveTo(x1, y1);
-                            ctx.lineTo(x2, y2);
-                            ctx.stroke();
+                            trailCtx.strokeStyle = `rgb(${avgR}, ${avgG}, ${avgB})`;
+                            trailCtx.lineWidth = lineWidth;
+                            trailCtx.beginPath();
+                            trailCtx.moveTo(bestPrev.x * scaleX, bestPrev.y * scaleY);
+                            trailCtx.lineTo(curr.x * scaleX, curr.y * scaleY);
+                            trailCtx.stroke();
                         }
                     }
                 }
 
-                ctx.restore();
+                trailCtx.restore();
+                prevBlobs = currBlobs;
             }
 
             // -----------------------------------------------------------------
-            // 7. BUCLE PRINCIPAL DE RENDERIZADO (MODO ESPERA LIMPIO VS GRABACIÓN)
+            // 7. BUCLE DE RENDERIZADO EN TIEMPO REAL (60 FPS)
             // -----------------------------------------------------------------
             function renderLoop() {
                 if (!isRunning) return;
@@ -830,7 +789,7 @@
                     const w = mainCanvas.width;
                     const h = mainCanvas.height;
 
-                    // PASO 1: Dibujar siempre la imagen limpia de la cámara en directo
+                    // 1. Dibujar siempre el vídeo base en directo en mainCanvas
                     mainCtx.save();
                     mainCtx.globalCompositeOperation = 'source-over';
                     if (facingMode === 'user') {
@@ -840,149 +799,130 @@
                     mainCtx.drawImage(videoEl, 0, 0, w, h);
                     mainCtx.restore();
 
-                    // PASO 2: Procesar y acumular Light Painting EXCLUSIVAMENTE durante la grabación
+                    // 2. SOLO procesar y pintar estelas de luz cuando isRecording === true
                     if (isRecording) {
-                        const bw = brightCanvas.width;
-                        const bh = brightCanvas.height;
-                        const scaleX = w / bw;
-                        const scaleY = h / bh;
+                        const bw = procCanvas.width;
+                        const bh = procCanvas.height;
 
-                        // Copiar fotograma actual al buffer de análisis
-                        brightCtx.save();
+                        procCtx.save();
                         if (facingMode === 'user') {
-                            brightCtx.translate(bw, 0);
-                            brightCtx.scale(-1, 1);
+                            procCtx.translate(bw, 0);
+                            procCtx.scale(-1, 1);
                         }
-                        brightCtx.drawImage(videoEl, 0, 0, bw, bh);
-                        brightCtx.restore();
+                        procCtx.drawImage(videoEl, 0, 0, bw, bh);
+                        procCtx.restore();
 
-                        const imgData = brightCtx.getImageData(0, 0, bw, bh);
+                        const imgData = procCtx.getImageData(0, 0, bw, bh);
                         const data = imgData.data;
 
-                        // Umbral dinámico calibrado (0..255)
-                        const thresholdVal = Math.round((brightnessThreshold / 100) * 245);
-                        const continuityStrength = continuityPercent / 100;
+                        // Fase de calibración basal al iniciar grabación (primeros 5 fotogramas)
+                        if (bgCalibrationFrames > 0) {
+                            for (let p = 0, idx = 0; p < data.length; p += 4, idx++) {
+                                const r = data[p];
+                                const g = data[p + 1];
+                                const b = data[p + 2];
+                                const maxCh = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                                if (maxCh > bgBaselineMax[idx]) {
+                                    bgBaselineMax[idx] = maxCh;
+                                }
+                            }
+                            bgCalibrationFrames--;
+                        } else {
+                            // Umbral de activación configurado por el usuario (25% - 98%)
+                            const minChannelThreshold = Math.round((brightnessThreshold / 100) * 255);
+                            // Margen dinámico sobre el brillo estático del fondo
+                            const staticDeltaMargin = 42;
 
-                        // Bucle de aislamiento estricto de luz emitida (Anti-piel y Anti-reflejos)
-                        for (let i = 0, len = data.length; i < len; i += 4) {
-                            const r = data[i];
-                            const g = data[i + 1];
-                            const b = data[i + 2];
+                            // Paso A: Filtrado estricto de emisores LED directos (anti-fondo, anti-piel, anti-reflejos)
+                            let activePixelCount = 0;
 
-                            const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
-                            const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
-                            const chroma = maxC - minC; // Pureza cromática (saturación absoluta)
+                            for (let p = 0, idx = 0; p < data.length; p += 4, idx++) {
+                                const r = data[p];
+                                const g = data[p + 1];
+                                const b = data[p + 2];
 
-                            // 1) Descarte rápido de sombras y fondos oscuros
-                            if (maxC < thresholdVal * 0.72) {
-                                data[i] = 0;
-                                data[i + 1] = 0;
-                                data[i + 2] = 0;
-                                continue;
+                                const maxCh = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                                const minCh = r < g ? (r < b ? r : b) : (g < b ? g : b);
+                                const chroma = maxCh - minCh; // Pureza / saturación de color
+
+                                // Regla 1: Ignorar fondo estático calibrado al iniciar grabación
+                                if (ignoreStaticBg && maxCh <= bgBaselineMax[idx] + staticDeltaMargin) {
+                                    data[p] = 0; data[p + 1] = 0; data[p + 2] = 0;
+                                    continue;
+                                }
+
+                                // Regla 2: Exigir que sea un emisor real (muy brillante O fuertemente saturado con alta intensidad)
+                                const effectiveThreshold = chroma > 95
+                                    ? Math.max(115, minChannelThreshold - 32)
+                                    : minChannelThreshold;
+
+                                if (maxCh < effectiveThreshold) {
+                                    data[p] = 0; data[p + 1] = 0; data[p + 2] = 0;
+                                    continue;
+                                }
+
+                                // Regla 3: Filtro anti-piel y anti-superficies cálidas iluminadas pasivamente
+                                // La piel humana iluminada cumple R > G > B con baja saturación relativa y sin núcleo saturado extremo
+                                const isSkinOrWarmReflectance = (r > g && g > b && (r - b) < 88 && maxCh < 246);
+                                if (isSkinOrWarmReflectance) {
+                                    data[p] = 0; data[p + 1] = 0; data[p + 2] = 0;
+                                    continue;
+                                }
+
+                                // Regla 4: Conservar el color RGB original del LED sin quemarlo hacia blanco
+                                // Si un canal está cerca de saturar pero otro es bajo, preservamos la proporción cromática
+                                activePixelCount++;
                             }
 
-                            // 2) Filtro estricto Anti-Piel y Anti-Reflectancia Difusa:
-                            // La piel humana iluminada y paredes cálidas cumplen R > G > B con saturación moderada
-                            // y nunca alcanzan la densidad radiante de un LED directo.
-                            const isSkinTone = (
-                                r > g &&
-                                g > b &&
-                                (r - g) > 12 &&
-                                (r - g) < 88 &&
-                                (g - b) > 6 &&
-                                maxC < 248 &&
-                                chroma < 115
-                            );
-
-                            // Superficies iluminadas pasivamente (ropa, manos, fondo) tienen alta luminancia difusa
-                            // pero baja pureza cromática sin núcleo saturado de emisor activo.
-                            const isPassiveReflection = (
-                                maxC < thresholdVal &&
-                                chroma < (thresholdVal * 0.65)
-                            );
-
-                            if (isSkinTone || isPassiveReflection) {
-                                data[i] = 0;
-                                data[i + 1] = 0;
-                                data[i + 2] = 0;
-                                continue;
-                            }
-
-                            // 3) Emisor Activo Confirmado (LED de color saturado o núcleo de linterna):
-                            // Preservamos exactamente la proporción RGB original para no quemar el color a blanco.
-                            const excess = Math.max(0, maxC - thresholdVal * 0.72);
-                            const gain = Math.min(1.22, 1.0 + (excess / 255) * 0.25);
-
-                            // Si un canal roza 255, escalar proporcionalmente todos los canales para conservar el tono
-                            const peak = maxC * gain;
-                            const normFactor = peak > 255 ? (255 / maxC) : gain;
-
-                            data[i] = Math.round(r * normFactor);
-                            data[i + 1] = Math.round(g * normFactor);
-                            data[i + 2] = Math.round(b * normFactor);
-                        }
-
-                        brightCtx.putImageData(imgData, 0, 0);
-
-                        // Aplicar persistencia / desvanecimiento configurado en trailCanvas
-                        if (persistencePercent < 100) {
-                            const normalized = persistencePercent / 100;
-                            const fadeAlpha = Math.max(0.005, Math.pow(1 - normalized, 2.2) * 0.35);
-                            trailCtx.globalCompositeOperation = 'source-over';
-                            trailCtx.fillStyle = `rgba(0, 0, 0, ${fadeAlpha.toFixed(4)})`;
-                            trailCtx.fillRect(0, 0, w, h);
-                        }
-
-                        // Detectar focos luminosos actuales y tender puentes continuos anti-parpadeo
-                        const currentBlobs = detectLightBlobs(data, bw, bh);
-
-                        if (continuityStrength > 0) {
-                            // Compensación anti-parpadeo PWM (si un LED se apagó 1 o 2 fotogramas por frecuencia PWM)
-                            const activeMemory = [];
-                            if (currentBlobs.length === 0 && pwmMemoryBlobs.length > 0) {
-                                for (let m = 0; m < pwmMemoryBlobs.length; m++) {
-                                    const mem = pwmMemoryBlobs[m];
-                                    if (mem.missedFrames < 2) {
-                                        mem.missedFrames++;
-                                        activeMemory.push(mem);
-
-                                        // Mantener el punto vivo en trailCanvas para evitar huecos negros por PWM
-                                        trailCtx.save();
-                                        trailCtx.globalCompositeOperation = 'lighten';
-                                        trailCtx.fillStyle = `rgba(${mem.r}, ${mem.g}, ${mem.b}, ${0.85 * continuityStrength})`;
-                                        trailCtx.beginPath();
-                                        trailCtx.arc(mem.x * scaleX, mem.y * scaleY, Math.max(2, mem.radius * ((scaleX + scaleY) * 0.5)), 0, Math.PI * 2);
-                                        trailCtx.fill();
-                                        trailCtx.restore();
-                                    }
+                            // Regla 5: Rechazo de destellos ambientales globales (ej. encendido de luz de techo que ilumina toda la sala)
+                            const maxAllowedArea = (bw * bh) * 0.14;
+                            if (activePixelCount > maxAllowedArea) {
+                                for (let p = 0; p < data.length; p += 4) {
+                                    data[p] = 0; data[p + 1] = 0; data[p + 2] = 0;
                                 }
                             }
 
-                            // Puenteo sub-fotograma entre el fotograma anterior y el actual
-                            const referenceBlobs = prevBlobs.length > 0 ? prevBlobs : pwmMemoryBlobs;
-                            if (hasPrevFrame && currentBlobs.length > 0 && referenceBlobs.length > 0) {
-                                drawContinuousBridges(trailCtx, referenceBlobs, currentBlobs, scaleX, scaleY, continuityStrength);
+                            // Paso B: Memoria temporal anti-parpadeo PWM (2 fotogramas) para trazos 100% continuos
+                            for (let p = 0, idx = 0, m = 0; p < data.length; p += 4, idx++, m += 3) {
+                                const r = data[p];
+                                const g = data[p + 1];
+                                const b = data[p + 2];
+
+                                if ((r | g | b) !== 0) {
+                                    pwmMemoryRgb[m] = r;
+                                    pwmMemoryRgb[m + 1] = g;
+                                    pwmMemoryRgb[m + 2] = b;
+                                    pwmHoldFrames[idx] = 2;
+                                } else if (pwmHoldFrames[idx] > 0) {
+                                    // El LED parpadeó por PWM en este fotograma: mantener su luz viva 1-2 frames
+                                    pwmHoldFrames[idx]--;
+                                    data[p] = pwmMemoryRgb[m];
+                                    data[p + 1] = pwmMemoryRgb[m + 1];
+                                    data[p + 2] = pwmMemoryRgb[m + 2];
+                                }
                             }
 
-                            if (currentBlobs.length > 0) {
-                                prevBlobs = currentBlobs;
-                                pwmMemoryBlobs = currentBlobs.map(b => ({ ...b, missedFrames: 0 }));
-                            } else {
-                                prevBlobs = [];
-                                pwmMemoryBlobs = activeMemory;
+                            procCtx.putImageData(imgData, 0, 0);
+
+                            // Paso C: Aplicar persistencia / desvanecimiento en trailCanvas
+                            if (persistencePercent < 100) {
+                                const normalized = persistencePercent / 100;
+                                const fadeAlpha = Math.max(0.005, Math.pow(1 - normalized, 2.2) * 0.35);
+                                trailCtx.globalCompositeOperation = 'source-over';
+                                trailCtx.fillStyle = `rgba(0, 0, 0, ${fadeAlpha.toFixed(4)})`;
+                                trailCtx.fillRect(0, 0, w, h);
                             }
+
+                            // Paso D: Interpolación continua entre centroides de T-1 y T para eliminar huecos en movimientos rápidos
+                            const currBlobs = detectLightBlobs(data, bw, bh);
+                            bridgeFastMotionTrails(currBlobs, bw, bh, w, h);
+
+                            // Paso E: Acumular los píxeles de luz del fotograma actual en trailCanvas con 'lighten'
+                            trailCtx.globalCompositeOperation = 'lighten';
+                            trailCtx.drawImage(procCanvas, 0, 0, w, h);
                         }
 
-                        // Acumular la luz extraída del fotograma actual mediante modo 'lighten'
-                        trailCtx.globalCompositeOperation = 'lighten';
-                        trailCtx.drawImage(brightCanvas, 0, 0, w, h);
-
-                        // Guardar fotograma actual como referencia
-                        prevBrightCtx.globalCompositeOperation = 'source-over';
-                        prevBrightCtx.drawImage(brightCanvas, 0, 0, bw, bh);
-                        hasPrevFrame = true;
-
-                        // PASO 3: Componer las estelas luminosas sobre el vídeo en directo con 'lighten'
+                        // 3. Mezclar el lienzo acumulador sobre el vídeo en directo con 'lighten'
                         mainCtx.globalCompositeOperation = 'lighten';
                         mainCtx.drawImage(trailCanvas, 0, 0, w, h);
                         mainCtx.globalCompositeOperation = 'source-over';
@@ -993,22 +933,32 @@
             }
 
             // -----------------------------------------------------------------
-            // 8. EVENTOS DE CONTROLES Y DESLIZADORES
+            // 8. EVENTOS DE INTERFAZ Y CONTROLES
             // -----------------------------------------------------------------
             startCameraBtn.addEventListener('click', () => initCamera('environment'));
 
             switchCameraBtn.addEventListener('click', () => {
-                const nextMode = facingMode === 'environment' ? 'user' : 'environment';
-                initCamera(nextMode);
-                showToast(nextMode === 'user' ? 'Cámara frontal' : 'Cámara trasera');
+                const next = facingMode === 'environment' ? 'user' : 'environment';
+                initCamera(next);
+                showToast(next === 'user' ? 'Cámara frontal' : 'Cámara trasera');
             });
 
             toggleControlsBtn.addEventListener('click', () => {
                 slidersPanel.classList.toggle('hidden');
             });
 
+            ignoreStaticBgToggle.addEventListener('change', (e) => {
+                ignoreStaticBg = e.target.checked;
+                if (ignoreStaticBg && isRecording && bgBaselineMax) {
+                    bgBaselineMax.fill(0);
+                    bgCalibrationFrames = 5;
+                }
+                showToast(ignoreStaticBg ? 'Filtro de fondo estático activado' : 'Filtro de fondo desactivado');
+            });
+
             clearLightBtn.addEventListener('click', () => {
-                clearTrails(true);
+                // Borra solo las estelas acumuladas sin recalibrar ni detener la grabación
+                resetLightPaintingState(true, false);
             });
 
             persistenceSlider.addEventListener('input', (e) => {
@@ -1027,22 +977,11 @@
                 thresholdValue.textContent = `${brightnessThreshold}%`;
             });
 
-            continuitySlider.addEventListener('input', (e) => {
-                continuityPercent = parseInt(e.target.value, 10);
-                if (continuityPercent === 100) {
-                    continuityValue.textContent = 'Máxima (100%)';
-                } else if (continuityPercent === 0) {
-                    continuityValue.textContent = 'Desactivada (0%)';
-                } else {
-                    continuityValue.textContent = `${continuityPercent}%`;
-                }
-            });
-
             // -----------------------------------------------------------------
             // 9. GRABACIÓN DE VÍDEO (CANVAS STREAM + AUDIO + MEDIARECORDER)
             // -----------------------------------------------------------------
             function getSupportedMimeType() {
-                const types = [
+                const candidates = [
                     'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
                     'video/mp4;codecs=avc1',
                     'video/mp4',
@@ -1050,9 +989,9 @@
                     'video/webm;codecs=vp8,opus',
                     'video/webm'
                 ];
-                for (const type of types) {
-                    if (window.MediaRecorder && MediaRecorder.isTypeSupported(type)) {
-                        return type;
+                for (const mime of candidates) {
+                    if (window.MediaRecorder && MediaRecorder.isTypeSupported(mime)) {
+                        return mime;
                     }
                 }
                 return '';
@@ -1062,50 +1001,46 @@
                 if (isRecording) return;
 
                 try {
-                    // Iniciar siempre con un lienzo de luz limpio al empezar a grabar
-                    clearTrails(false);
+                    // Iniciar trazado limpio desde cero y calibrar el fondo actual de la habitación
+                    resetLightPaintingState(false, true);
 
                     const canvasStream = mainCanvas.captureStream(30);
-                    const combinedTracks = [...canvasStream.getVideoTracks()];
+                    const tracks = [...canvasStream.getVideoTracks()];
 
                     if (currentStream) {
                         const audioTracks = currentStream.getAudioTracks();
                         if (audioTracks.length > 0) {
-                            combinedTracks.push(audioTracks[0]);
+                            tracks.push(audioTracks[0]);
                         }
                     }
 
-                    const finalStream = new MediaStream(combinedTracks);
+                    const combinedStream = new MediaStream(tracks);
                     const mimeType = getSupportedMimeType();
                     const options = mimeType
-                        ? { mimeType, videoBitsPerSecond: 6000000 }
-                        : { videoBitsPerSecond: 6000000 };
+                        ? { mimeType, videoBitsPerSecond: 6500000 }
+                        : { videoBitsPerSecond: 6500000 };
 
                     recordedChunks = [];
-                    mediaRecorder = new MediaRecorder(finalStream, options);
+                    mediaRecorder = new MediaRecorder(combinedStream, options);
 
-                    mediaRecorder.ondataavailable = (event) => {
-                        if (event.data && event.data.size > 0) {
-                            recordedChunks.push(event.data);
+                    mediaRecorder.ondataavailable = (ev) => {
+                        if (ev.data && ev.data.size > 0) {
+                            recordedChunks.push(ev.data);
                         }
                     };
 
                     mediaRecorder.onstop = () => {
                         const finalMime = mediaRecorder.mimeType || mimeType || 'video/mp4';
-                        const isMp4 = finalMime.includes('mp4');
-                        const ext = isMp4 ? 'mp4' : 'webm';
+                        const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
                         const blob = new Blob(recordedChunks, { type: finalMime });
-                        const filename = getTimestampName('LightPaint_Video', ext);
-
-                        // Limpiar estelas al finalizar grabación para volver al modo espera limpio
-                        clearTrails(false);
+                        const filename = getTimestampFilename('LightPaint_Video', ext);
                         openPreviewModal(blob, filename, 'video');
                     };
 
                     mediaRecorder.start(250);
                     isRecording = true;
 
-                    // Actualizar botón central e indicador REC 00:00 centrado arriba
+                    // Actualizar UI a modo grabación
                     recordOuterRing.classList.remove('border-white');
                     recordOuterRing.classList.add('border-rose-500');
                     recordInnerShape.classList.remove('rounded-full');
@@ -1113,16 +1048,17 @@
                     recordLabel.textContent = 'Detener';
                     recordLabel.classList.add('text-rose-400');
 
+                    recBadge.classList.remove('hidden');
+                    recBadge.classList.add('flex');
                     recordStartTime = Date.now();
                     timerDisplay.textContent = 'REC 00:00';
-                    recBadge.classList.remove('hidden');
 
                     timerInterval = setInterval(() => {
                         timerDisplay.textContent = formatDuration(Date.now() - recordStartTime);
                     }, 250);
 
                 } catch (err) {
-                    console.error('Error al iniciar MediaRecorder:', err);
+                    console.error('Error al iniciar grabación:', err);
                     isRecording = false;
                     showToast('No se pudo iniciar la grabación');
                 }
@@ -1138,7 +1074,10 @@
                     mediaRecorder.stop();
                 }
 
-                // Restaurar UI a modo espera limpio
+                // Limpiar estelas al detener para volver a pantalla limpia en espera
+                resetLightPaintingState(false, false);
+
+                // Restaurar UI
                 recordOuterRing.classList.add('border-white');
                 recordOuterRing.classList.remove('border-rose-500');
                 recordInnerShape.classList.add('rounded-full');
@@ -1147,7 +1086,7 @@
                 recordLabel.classList.remove('text-rose-400');
 
                 recBadge.classList.add('hidden');
-                timerDisplay.textContent = 'REC 00:00';
+                recBadge.classList.remove('flex');
             }
 
             recordBtn.addEventListener('click', () => {
@@ -1159,7 +1098,7 @@
             });
 
             // -----------------------------------------------------------------
-            // 10. CAPTURA INSTANTÁNEA DE FOTOGRAFÍA (PNG)
+            // 10. CAPTURA DE FOTOGRAFÍA INSTANTÁNEA
             // -----------------------------------------------------------------
             capturePhotoBtn.addEventListener('click', () => {
                 flashOverlay.classList.remove('flash-active');
@@ -1168,7 +1107,7 @@
 
                 mainCanvas.toBlob((blob) => {
                     if (!blob) return;
-                    const filename = getTimestampName('LightPaint_Foto', 'png');
+                    const filename = getTimestampFilename('LightPaint_Foto', 'png');
                     openPreviewModal(blob, filename, 'image');
                 }, 'image/png', 1.0);
             });
@@ -1241,22 +1180,19 @@
                         await navigator.share({
                             files: [file],
                             title: 'LightPaint Cam',
-                            text: 'Grabado con LightPaint Cam'
+                            text: 'Creado con LightPaint Cam'
                         });
                     } else {
                         triggerDirectDownload();
                     }
                 } catch (err) {
                     if (err.name !== 'AbortError') {
-                        console.warn('Error en Web Share API, usando descarga directa:', err);
                         triggerDirectDownload();
                     }
                 }
             });
 
-            // -----------------------------------------------------------------
-            // 12. SEGURIDAD EN SEGUNDO PLANO
-            // -----------------------------------------------------------------
+            // Detener grabación de forma segura si la app pasa a segundo plano
             document.addEventListener('visibilitychange', () => {
                 if (document.hidden && isRecording) {
                     stopRecording();
