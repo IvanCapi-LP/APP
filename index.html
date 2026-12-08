@@ -195,7 +195,7 @@
             <!-- Insignia de estado / Indicador de grabación -->
             <div id="statusBadge" class="glass-pill px-3.5 py-2 rounded-full flex items-center gap-2 shadow-lg">
                 <span id="recDot" class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
-                <span id="timerDisplay" class="font-mono text-xs font-semibold tracking-wider text-white">LISTO</span>
+                <span id="timerDisplay" class="font-mono text-xs font-semibold tracking-wider text-white">LISTO · SIN TRAZO</span>
             </div>
 
             <!-- Controles rápidos superiores (Alternar controles / Cambiar cámara) -->
@@ -242,22 +242,22 @@
                     <input id="persistenceSlider" type="range" min="0" max="100" value="100" step="1" aria-label="Persistencia de estela">
                 </div>
 
-                <!-- Deslizador 2: Umbral de brillo -->
-                <div class="flex flex-col gap-1.5">
-                    <div class="flex items-center justify-between text-xs">
-                        <span class="font-medium text-slate-200 flex items-center gap-1.5">
-                            <svg class="w-3.5 h-3.5 text-neonAmber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                                <circle cx="12" cy="12" r="5"/>
-                                <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
-                            </svg>
-                            Umbral de brillo
-                        </span>
-                        <span id="thresholdValue" class="font-mono text-[11px] font-semibold text-neonAmber bg-amber-950/60 px-2 py-0.5 rounded-md border border-amber-500/30">
-                            72%
-                        </span>
+                    <!-- Deslizador 2: Umbral de detección de luz -->
+                    <div class="flex flex-col gap-1.5">
+                        <div class="flex items-center justify-between text-xs">
+                            <span class="font-medium text-slate-200 flex items-center gap-1.5">
+                                <svg class="w-3.5 h-3.5 text-neonAmber" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                                    <circle cx="12" cy="12" r="5"/>
+                                    <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
+                                </svg>
+                                Umbral de detección de luz
+                            </span>
+                            <span id="thresholdValue" class="font-mono text-[11px] font-semibold text-neonAmber bg-amber-950/60 px-2 py-0.5 rounded-md border border-amber-500/30">
+                                72%
+                            </span>
+                        </div>
+                        <input id="thresholdSlider" type="range" min="15" max="98" value="72" step="1" aria-label="Umbral de detección de luz">
                     </div>
-                    <input id="thresholdSlider" type="range" min="15" max="98" value="72" step="1" aria-label="Umbral de brillo">
-                </div>
             </div>
 
             <!-- Barra Principal de Acción: Limpiar Luz | Grabar Vídeo | Capturar Foto -->
@@ -414,6 +414,11 @@
             // 2) brightCanvas: extrae únicamente los píxeles que superan el umbral de brillo
             const brightCanvas = document.createElement('canvas');
             const brightCtx = brightCanvas.getContext('2d', { willReadFrequently: true });
+
+            // 3) prevBrightCanvas: almacena el frame anterior de luces para interpolar movimiento rápido sin engrosar el haz
+            const prevBrightCanvas = document.createElement('canvas');
+            const prevBrightCtx = prevBrightCanvas.getContext('2d', { alpha: false });
+            let hasPrevBrightFrame = false;
 
             // Elementos UI
             const permissionScreen = document.getElementById('permissionScreen');
@@ -592,11 +597,14 @@
                 trailCanvas.width = vw;
                 trailCanvas.height = vh;
 
-                // Lienzo de extracción de luces a escala optimizada (50%) para garantizar 60fps fluidos en móvil
-                // El suavizado bilineal posterior elimina cualquier pixelación y crea un brillo orgánico natural
-                const scale = 0.5;
-                brightCanvas.width = Math.max(320, Math.floor(vw * scale));
-                brightCanvas.height = Math.max(240, Math.floor(vh * scale));
+                // Lienzo de extracción de luces a escala alta (75%) para preservar el tamaño real y nitidez exacta de cada LED
+                const scale = 0.75;
+                brightCanvas.width = Math.max(480, Math.floor(vw * scale));
+                brightCanvas.height = Math.max(360, Math.floor(vh * scale));
+
+                prevBrightCanvas.width = brightCanvas.width;
+                prevBrightCanvas.height = brightCanvas.height;
+                hasPrevBrightFrame = false;
             }
 
             window.addEventListener('resize', () => {
@@ -613,6 +621,12 @@
                 trailCtx.globalCompositeOperation = 'source-over';
                 trailCtx.fillStyle = '#000000';
                 trailCtx.fillRect(0, 0, trailCanvas.width, trailCanvas.height);
+
+                prevBrightCtx.globalCompositeOperation = 'source-over';
+                prevBrightCtx.fillStyle = '#000000';
+                prevBrightCtx.fillRect(0, 0, prevBrightCanvas.width, prevBrightCanvas.height);
+                hasPrevBrightFrame = false;
+
                 if (notify) showToast('Estela de luz borrada');
             }
 
@@ -622,67 +636,8 @@
                 if (videoEl.readyState >= videoEl.HAVE_CURRENT_DATA) {
                     const w = mainCanvas.width;
                     const h = mainCanvas.height;
-                    const bw = brightCanvas.width;
-                    const bh = brightCanvas.height;
 
-                    // 1. Dibujar el fotograma actual en brightCanvas (aplicando espejo solo en cámara frontal)
-                    brightCtx.save();
-                    if (facingMode === 'user') {
-                        brightCtx.translate(bw, 0);
-                        brightCtx.scale(-1, 1);
-                    }
-                    brightCtx.drawImage(videoEl, 0, 0, bw, bh);
-                    brightCtx.restore();
-
-                    // 2. Filtrado de Umbral de Brillo (Extracción rápida de luces intensas)
-                    // Convertimos el porcentaje (15-98%) a valor de luminancia (38 - 250)
-                    const minLum = Math.round((brightnessThreshold / 100) * 255);
-                    const imgData = brightCtx.getImageData(0, 0, bw, bh);
-                    const data = imgData.data;
-
-                    // Bucle altamente optimizado sobre Uint8ClampedArray (4 bytes por píxel: R, G, B, A)
-                    for (let i = 0, len = data.length; i < len; i += 4) {
-                        const r = data[i];
-                        const g = data[i + 1];
-                        const b = data[i + 2];
-
-                        // Luminancia perceptual rápida (aproximación entera de 0.299R + 0.587G + 0.114B)
-                        const lum = (r * 77 + g * 150 + b * 29) >> 8;
-
-                        if (lum < minLum) {
-                            // Por debajo del umbral: negro puro (no aporta nada en modo 'lighten')
-                            data[i] = 0;
-                            data[i + 1] = 0;
-                            data[i + 2] = 0;
-                        } else {
-                            // Realce sutil de saturación/intensidad en el núcleo de luz
-                            const boost = Math.min(1.25, 1 + ((lum - minLum) / 255) * 0.4);
-                            data[i] = Math.min(255, r * boost);
-                            data[i + 1] = Math.min(255, g * boost);
-                            data[i + 2] = Math.min(255, b * boost);
-                        }
-                    }
-                    brightCtx.putImageData(imgData, 0, 0);
-
-                    // 3. Aplicar Persistencia / Desvanecimiento en trailCanvas
-                    if (persistencePercent < 100) {
-                        // Curva no lineal para un control fino en persistencias altas (85% - 99%)
-                        const normalized = persistencePercent / 100;
-                        // Si persistencePercent == 0 -> fadeAlpha = 0.28 (desvanecimiento muy rápido)
-                        // Si persistencePercent == 99 -> fadeAlpha = 0.006 (desvanecimiento muy lento)
-                        const fadeAlpha = Math.max(0.005, Math.pow(1 - normalized, 2.2) * 0.35);
-
-                        trailCtx.globalCompositeOperation = 'source-over';
-                        trailCtx.fillStyle = `rgba(0, 0, 0, ${fadeAlpha.toFixed(4)})`;
-                        trailCtx.fillRect(0, 0, w, h);
-                    }
-
-                    // 4. Acumular las nuevas luces extraídas sobre trailCanvas usando 'lighten'
-                    trailCtx.globalCompositeOperation = 'lighten';
-                    trailCtx.drawImage(brightCanvas, 0, 0, w, h);
-
-                    // 5. Composición Final en mainCanvas:
-                    // Paso A: Vídeo en directo como base normal
+                    // Paso A: Dibujar siempre el vídeo en directo limpio como base
                     mainCtx.save();
                     mainCtx.globalCompositeOperation = 'source-over';
                     if (facingMode === 'user') {
@@ -692,10 +647,111 @@
                     mainCtx.drawImage(videoEl, 0, 0, w, h);
                     mainCtx.restore();
 
-                    // Paso B: Superponer las estelas acumuladas con modo 'lighten' (aclarado)
-                    mainCtx.globalCompositeOperation = 'lighten';
-                    mainCtx.drawImage(trailCanvas, 0, 0, w, h);
-                    mainCtx.globalCompositeOperation = 'source-over';
+                    // SOLO acumular y pintar trazas de luz cuando isRecording === true
+                    if (isRecording) {
+                        const bw = brightCanvas.width;
+                        const bh = brightCanvas.height;
+
+                        // 1. Capturar fotograma actual en brightCanvas (aplicando espejo en cámara frontal)
+                        brightCtx.save();
+                        brightCtx.globalCompositeOperation = 'source-over';
+                        if (facingMode === 'user') {
+                            brightCtx.translate(bw, 0);
+                            brightCtx.scale(-1, 1);
+                        }
+                        brightCtx.drawImage(videoEl, 0, 0, bw, bh);
+                        brightCtx.restore();
+
+                        // 2. Detección cromática fiel (canal RGB máximo + saturación + luminancia)
+                        // Preserva el color original saturado de cada LED (rojo, azul, verde, morado, etc.)
+                        // sin quemarlo hacia blanco y respetando el tamaño exacto captado por el sensor.
+                        const minSignal = Math.round((brightnessThreshold / 100) * 255);
+                        const softKnee = 18; // Transición suave de borde subpíxel
+                        const imgData = brightCtx.getImageData(0, 0, bw, bh);
+                        const data = imgData.data;
+
+                        for (let i = 0, len = data.length; i < len; i += 4) {
+                            const r = data[i];
+                            const g = data[i + 1];
+                            const b = data[i + 2];
+
+                            const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                            const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+                            const chroma = maxC - minC;
+
+                            // Señal efectiva: combina el canal dominante (crucial para LEDs azules/rojos puros)
+                            // con un ligero aporte de croma para distinguir luces LED coloreadas del fondo neutro
+                            const signal = maxC + (chroma >> 3);
+
+                            if (signal <= minSignal - softKnee) {
+                                data[i] = 0;
+                                data[i + 1] = 0;
+                                data[i + 2] = 0;
+                            } else {
+                                // Atenuación progresiva en el borde exterior para mantener el tamaño real del LED sin halo artificial
+                                let weight = 1.0;
+                                if (signal < minSignal) {
+                                    weight = (signal - (minSignal - softKnee)) / softKnee;
+                                    weight = weight * weight; // Curva cuadrática limpia
+                                }
+
+                                // Preservación estricta de proporciones cromáticas (hue/saturación original)
+                                // Si un LED es azul puro (40, 80, 255), se mantiene exactamente esa proporción RGB
+                                if (chroma > 25 && maxC > 0) {
+                                    // Evitar que el núcleo del sensor desature el color hacia blanco
+                                    const desatFloor = minC * 0.65;
+                                    const scale = maxC / Math.max(1, maxC - desatFloor);
+                                    data[i]     = Math.min(255, Math.max(0, (r - desatFloor) * scale) * weight);
+                                    data[i + 1] = Math.min(255, Math.max(0, (g - desatFloor) * scale) * weight);
+                                    data[i + 2] = Math.min(255, Math.max(0, (b - desatFloor) * scale) * weight);
+                                } else {
+                                    // Luz blanca o neutra pura
+                                    data[i]     = r * weight;
+                                    data[i + 1] = g * weight;
+                                    data[i + 2] = b * weight;
+                                }
+                            }
+                        }
+                        brightCtx.putImageData(imgData, 0, 0);
+
+                        // 3. Aplicar Persistencia / Desvanecimiento en trailCanvas
+                        if (persistencePercent < 100) {
+                            const normalized = persistencePercent / 100;
+                            const fadeAlpha = Math.max(0.005, Math.pow(1 - normalized, 2.2) * 0.35);
+
+                            trailCtx.globalCompositeOperation = 'source-over';
+                            trailCtx.fillStyle = `rgba(0, 0, 0, ${fadeAlpha.toFixed(4)})`;
+                            trailCtx.fillRect(0, 0, w, h);
+                        }
+
+                        // 4. Acumular las luces actuales y realizar interpolación subpíxel entre frame anterior y actual
+                        // Esto conecta desplazamientos rápidos del LED sin engrosar el tamaño real del haz
+                        trailCtx.save();
+                        trailCtx.imageSmoothingEnabled = true;
+                        trailCtx.imageSmoothingQuality = 'high';
+                        trailCtx.globalCompositeOperation = 'lighten';
+
+                        if (hasPrevBrightFrame) {
+                            // Interpolación intermedia (50%) entre posición t-1 y t para continuidad de trazo rápido
+                            trailCtx.globalAlpha = 0.85;
+                            trailCtx.drawImage(prevBrightCanvas, 0, 0, w, h);
+                            trailCtx.globalAlpha = 1.0;
+                        }
+
+                        // Fotograma actual a nitidez y tamaño real
+                        trailCtx.drawImage(brightCanvas, 0, 0, w, h);
+                        trailCtx.restore();
+
+                        // Guardar fotograma actual en prevBrightCanvas para la interpolación del siguiente frame
+                        prevBrightCtx.globalCompositeOperation = 'source-over';
+                        prevBrightCtx.drawImage(brightCanvas, 0, 0, bw, bh);
+                        hasPrevBrightFrame = true;
+
+                        // 5. Superponer las estelas acumuladas sobre el vídeo en directo usando 'lighten'
+                        mainCtx.globalCompositeOperation = 'lighten';
+                        mainCtx.drawImage(trailCanvas, 0, 0, w, h);
+                        mainCtx.globalCompositeOperation = 'source-over';
+                    }
                 }
 
                 animationFrameId = requestAnimationFrame(renderLoop);
@@ -717,6 +773,10 @@
             });
 
             clearLightBtn.addEventListener('click', () => {
+                if (!isRecording) {
+                    showToast('Pulsa Grabar para iniciar el trazo de luz');
+                    return;
+                }
                 clearTrails(true);
             });
 
@@ -761,6 +821,9 @@
                 if (isRecording) return;
 
                 try {
+                    // Iniciar siempre desde un lienzo de estelas totalmente limpio al pulsar Grabar
+                    clearTrails(false);
+
                     // Capturar stream del lienzo procesado a 30 fps
                     const canvasStream = mainCanvas.captureStream(30);
 
@@ -828,6 +891,9 @@
                 isRecording = false;
                 clearInterval(timerInterval);
 
+                // Limpiar estelas para devolver el lienzo al estado limpio de espera
+                clearTrails(false);
+
                 if (mediaRecorder.state !== 'inactive') {
                     mediaRecorder.stop();
                 }
@@ -842,7 +908,7 @@
 
                 recDot.classList.add('bg-emerald-400');
                 recDot.classList.remove('bg-rose-500', 'rec-dot');
-                timerDisplay.textContent = 'LISTO';
+                timerDisplay.textContent = 'LISTO · SIN TRAZO';
             }
 
             recordBtn.addEventListener('click', () => {
