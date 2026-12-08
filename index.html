@@ -656,9 +656,9 @@
       <div class="slider-group">
         <div class="slider-header">
           <span>Umbral de brillo</span>
-          <span id="thresholdVal" class="slider-value">155</span>
+          <span id="thresholdVal" class="slider-value">135</span>
         </div>
-        <input id="thresholdSlider" type="range" min="60" max="245" step="1" value="155" />
+        <input id="thresholdSlider" type="range" min="50" max="245" step="1" value="135" />
       </div>
 
       <div class="toggle-row">
@@ -798,7 +798,6 @@
     const shareSaveBtn = document.getElementById("shareSaveBtn");
     const downloadFallbackBtn = document.getElementById("downloadFallbackBtn");
 
-    // Resolución interna ligera para mantener fluidez de 30-60 fps sin bloquear el hilo UI en móviles.
     const PROC_W = 360;
     const procCanvas = document.createElement("canvas");
     const procCtx = procCanvas.getContext("2d", { willReadFrequently: true });
@@ -815,17 +814,6 @@
     let bgMaxBuffer = null;
     let bgCalibrationFrames = 0;
     let prevCentroids = [];
-
-    // Exposición constante pre-calculada en una tabla LUT de 256 entradas para evitar getImageData/putImageData pesados.
-    const exposureLut = new Uint8ClampedArray(256);
-    for (let v = 0; v < 256; v++) {
-      if (v === 0) {
-        exposureLut[v] = 0;
-      } else {
-        const target = Math.min(255, Math.max(168, v));
-        exposureLut[v] = Math.min(255, Math.round((v * target) / v));
-      }
-    }
 
     let currentFacingMode = "environment";
     let videoStream = null;
@@ -887,7 +875,6 @@
     function syncCanvasDimensions() {
       const vw = videoEl.videoWidth || 720;
       const vh = videoEl.videoHeight || 1280;
-      // Limita la resolución de salida a 720p en el lado mayor para que captureStream + MediaRecorder no saturen el móvil.
       const maxOutSide = 1280;
       let outW = vw;
       let outH = vh;
@@ -928,7 +915,7 @@
         pwmHoldCtx.clearRect(0, 0, PROC_W, nextH);
 
         bgMaxBuffer = new Uint8ClampedArray(PROC_W * nextH);
-        bgCalibrationFrames = isRecording ? 4 : 0;
+        bgCalibrationFrames = isRecording ? 2 : 0;
         prevCentroids = [];
       }
     }
@@ -940,7 +927,7 @@
       prevCentroids = [];
       if (recalibrateBg && bgMaxBuffer) {
         bgMaxBuffer.fill(0);
-        bgCalibrationFrames = 4;
+        bgCalibrationFrames = 2;
       }
     }
 
@@ -1115,23 +1102,27 @@
       }
     });
 
+    // Filtra piel y superficies difusas pasivas sin descartar LEDs brillantes ni luces aportadas.
     function isSkinOrPassiveReflectance(r, g, b, maxC, minC) {
       const chroma = maxC - minC;
+      // Si el emisor es muy intenso o muy saturado, corresponde a luz aportada/LED y no se bloquea.
+      if (maxC >= 218 || chroma >= 92) return false;
+
       const isSkinHue =
         r > g &&
         g > b &&
-        r >= 68 &&
-        r <= 248 &&
-        g >= 36 &&
+        r >= 72 &&
+        r <= 215 &&
+        g >= 38 &&
         b >= 18 &&
-        (r - g) >= 12 &&
-        (r - g) <= 95 &&
+        (r - g) >= 14 &&
+        (r - g) <= 85 &&
         (g - b) >= 6 &&
-        (r - b) >= 24 &&
-        chroma <= 135;
+        (r - b) >= 26 &&
+        chroma <= 105;
 
       if (isSkinHue) return true;
-      if (chroma < 24 && maxC < 238) return true;
+      if (chroma < 18 && maxC < 210) return true;
       return false;
     }
 
@@ -1141,7 +1132,7 @@
         return;
       }
 
-      const maxLinkDist = Math.max(procCanvas.width, procCanvas.height) * 0.24;
+      const maxLinkDist = Math.max(procCanvas.width, procCanvas.height) * 0.34;
 
       for (let i = 0; i < currCentroids.length; i++) {
         const c = currCentroids[i];
@@ -1153,7 +1144,7 @@
           const dx = c.x - p.x;
           const dy = c.y - p.y;
           const dist = Math.hypot(dx, dy);
-          if (dist > 2.5 && dist < bestDist) {
+          if (dist > 1.5 && dist < bestDist) {
             bestDist = dist;
             bestPrev = p;
           }
@@ -1163,7 +1154,7 @@
           ctx.save();
           ctx.globalCompositeOperation = "source-over";
           ctx.strokeStyle = `rgb(${c.r}, ${c.g}, ${c.b})`;
-          ctx.lineWidth = Math.max(2.2, Math.min(14, c.radius * 1.45));
+          ctx.lineWidth = Math.max(2.6, Math.min(16, c.radius * 1.5));
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
           ctx.beginPath();
@@ -1218,21 +1209,23 @@
         const minC = Math.min(r, g, b);
         const chroma = maxC - minC;
 
-        if (maxC < threshold) continue;
+        // Permite capturar tanto luces intensas como LEDs coloreados de saturación marcada.
+        const passesLightGate = maxC >= threshold || (chroma >= 75 && maxC >= Math.max(85, threshold - 35));
+        if (!passesLightGate) continue;
 
         if (ignoreStaticBg && bgMaxBuffer && bgCalibrationFrames === 0) {
           const bgLevel = bgMaxBuffer[p];
-          if (maxC - bgLevel < 34) continue;
+          if (maxC - bgLevel < 18) continue;
         }
 
         if (isSkinOrPassiveReflectance(r, g, b, maxC, minC)) continue;
 
-        const preserveFactor = chroma > 45 ? 0.88 : 1.0;
+        const preserveFactor = chroma > 45 ? 0.92 : 1.0;
         const baseR = Math.min(255, Math.round(r * preserveFactor));
         const baseG = Math.min(255, Math.round(g * preserveFactor));
         const baseB = Math.min(255, Math.round(b * preserveFactor));
         const peak = Math.max(baseR, baseG, baseB);
-        const targetPeak = peak > 0 ? Math.min(255, Math.max(168, peak)) : 0;
+        const targetPeak = peak > 0 ? Math.min(255, Math.max(175, peak)) : 0;
         const scale = peak > 0 ? targetPeak / peak : 1;
 
         const outR = Math.min(255, Math.round(baseR * scale));
@@ -1254,7 +1247,7 @@
         activeCount++;
       }
 
-      if (activeCount > pixelCount * 0.22) {
+      if (activeCount > pixelCount * 0.35) {
         frameEmitCtx.clearRect(0, 0, w, h);
       } else {
         frameEmitCtx.putImageData(emitImg, 0, 0);
@@ -1262,7 +1255,7 @@
 
       pwmHoldCtx.save();
       pwmHoldCtx.globalCompositeOperation = "source-over";
-      pwmHoldCtx.globalAlpha = 0.72;
+      pwmHoldCtx.globalAlpha = 0.78;
       pwmHoldCtx.drawImage(pwmHoldCanvas, 0, 0);
       pwmHoldCtx.globalAlpha = 1.0;
       pwmHoldCtx.drawImage(frameEmitCanvas, 0, 0);
@@ -1279,13 +1272,13 @@
       }
 
       const centroids = [];
-      if (activeCount > 0 && activeCount <= pixelCount * 0.22) {
+      if (activeCount > 0 && activeCount <= pixelCount * 0.35) {
         const cx = sumX / activeCount;
         const cy = sumY / activeCount;
         const avgR = Math.round(sumR / activeCount);
         const avgG = Math.round(sumG / activeCount);
         const avgB = Math.round(sumB / activeCount);
-        const approxRadius = Math.max(2, Math.min(14, Math.sqrt(activeCount / Math.PI)));
+        const approxRadius = Math.max(2.4, Math.min(15, Math.sqrt(activeCount / Math.PI)));
         centroids.push({ x: cx, y: cy, r: avgR, g: avgG, b: avgB, radius: approxRadius });
       }
 
@@ -1370,7 +1363,6 @@
       isStartingRecording = true;
 
       try {
-        // Pide permisos conjuntos si aún no se concedieron; si ya existen, no toca el stream activo.
         if (!videoStream || !audioStream) {
           const res = await requestCameraAndMic(currentFacingMode, true);
           if (!res.ok) {
@@ -1390,7 +1382,6 @@
 
         clearLightTrails(true);
 
-        // Asegura que el lienzo ya tiene al menos un fotograma pintado antes de capturar el stream.
         if (videoStream && videoEl.readyState >= 2) {
           outCtx.drawImage(videoEl, 0, 0, outputCanvas.width, outputCanvas.height);
         }
@@ -1443,7 +1434,6 @@
           }
         };
 
-        // Activa el estado de grabación primero para que el bucle renderice sin demora.
         isRecording = true;
         recordingStartTime = Date.now();
         recTimerEl.textContent = "00:00";
