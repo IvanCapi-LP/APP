@@ -880,8 +880,6 @@
 
     let baselineFrame = null; // Captura RGB del primer fotograma al iniciar la grabación
     let prevCentroids = [];
-    let pwmHoldBuffer = null;
-    const PWM_RETENTION = 0.78;
 
     let currentZoom = 1.0;
     let hardwareZoomApplied = false;
@@ -1175,7 +1173,6 @@
 
         baselineFrame = null;
         prevCentroids = [];
-        pwmHoldBuffer = new Float32Array(PROC_W * nextH * 4);
       }
     }
 
@@ -1183,9 +1180,6 @@
       strokeCtx.clearRect(0, 0, strokeCanvas.width, strokeCanvas.height);
       frameEmitCtx.clearRect(0, 0, frameEmitCanvas.width, frameEmitCanvas.height);
       prevCentroids = [];
-      if (pwmHoldBuffer) {
-        pwmHoldBuffer.fill(0);
-      }
       if (recalibrateBg) {
         baselineFrame = null;
         hasFrozenBg = false;
@@ -1467,10 +1461,10 @@
           }
         }
 
-        if (bestPrev) {
-          const steps = Math.max(2, Math.min(10, Math.ceil(bestDist / 3)));
+        if (bestPrev && bestDist > 0.85) {
+          const steps = Math.max(2, Math.min(12, Math.ceil(bestDist / 2.5)));
           ctx.save();
-          ctx.globalCompositeOperation = "lighter";
+          ctx.globalCompositeOperation = "screen";
           ctx.lineCap = "round";
           ctx.lineJoin = "round";
 
@@ -1509,16 +1503,13 @@
       const scaleY = outH / h;
       const pixelCount = w * h;
 
-      procCtx.save();
-      applyToneToContext(procCtx);
-      drawZoomedVideo(procCtx, w, h);
-      procCtx.restore();
+      // Renderizamos con la misma pipeline exacta que frozenBgCanvas para que el fondo sea idéntico
+      // y cualquier píxel sin luz añadida tenga diferencial estrictamente nulo (0 luz residual).
+      renderBaseCameraToContext(procCtx, w, h);
       const srcImg = procCtx.getImageData(0, 0, w, h);
       const src = srcImg.data;
-      applyGainToPixelBuffer(src, computeCameraGain());
 
-      // Captura el primer fotograma como referencia fija para no aumentar luces ya existentes
-      // ni alterar la exposición de fondo.
+      // Captura el primer fotograma como referencia fija
       if (!baselineFrame || baselineFrame.length !== src.length) {
         baselineFrame = new Uint8ClampedArray(src);
         prevCentroids = [];
@@ -1528,19 +1519,16 @@
       const threshold = Number(thresholdSlider.value);
       const ignoreStaticBg = ignoreStaticBgToggle.checked;
 
-      // Intensidad de luz captada controlada por ISO y Exposición (normalizada alrededor de 1.0)
-      const rawGain = computeCameraGain();
       const userLightScale = Number(lightIntensitySlider.value) / 100;
-      const capturedLightIntensity = Math.max(0.1, Math.min(2.5, Math.pow(rawGain, 0.45) * userLightScale));
+      const capturedLightIntensity = Math.max(0.1, Math.min(2.0, userLightScale));
 
-      if (!pwmHoldBuffer || pwmHoldBuffer.length !== pixelCount * 4) {
-        pwmHoldBuffer = new Float32Array(pixelCount * 4);
-      }
-
-      // Mapa de luminancia/pico para distinguir el núcleo directo del emisor frente a reflejos
-      const peakMap = new Uint8Array(pixelCount);
+      // Mapa de energía añadida pura respecto al primer fotograma (descarta el fondo desde el inicio)
+      const addedEnergyMap = new Float32Array(pixelCount);
       for (let p = 0, idx = 0; p < pixelCount; p++, idx += 4) {
-        peakMap[p] = Math.max(src[idx], src[idx + 1], src[idx + 2]);
+        const dR = Math.max(0, src[idx] - baselineFrame[idx]);
+        const dG = Math.max(0, src[idx + 1] - baselineFrame[idx + 1]);
+        const dB = Math.max(0, src[idx + 2] - baselineFrame[idx + 2]);
+        addedEnergyMap[p] = Math.max(dR, dG, dB);
       }
 
       const emitImg = frameEmitCtx.createImageData(w, h);
@@ -1550,11 +1538,14 @@
 
       // Mapeo continuo en todo el recorrido del deslizador [40..245]
       const tNorm = Math.max(0, Math.min(1, (threshold - 40) / 205));
-      const highlightFloor = Math.round(45 + tNorm * 202);
-      const minAddedLum = Math.round(8 + Math.pow(tNorm, 1.25) * 118);
-      const minAddedChroma = Math.round(8 + Math.pow(tNorm, 1.2) * 88);
+      const highlightFloor = Math.round(70 + tNorm * 178);
+      const minAddedPeak = Math.round(28 + Math.pow(tNorm, 1.2) * 145);
+      const minAddedLum = Math.round(22 + Math.pow(tNorm, 1.25) * 125);
 
       for (let p = 0, idx = 0; p < pixelCount; p++, idx += 4) {
+        const addPeak = addedEnergyMap[p];
+        if (addPeak < minAddedPeak) continue;
+
         const r = src[idx];
         const g = src[idx + 1];
         const b = src[idx + 2];
@@ -1563,32 +1554,21 @@
         const bG = baselineFrame[idx + 1];
         const bB = baselineFrame[idx + 2];
 
-        // Diferencia respecto al primer fotograma (exposición de fondo fija)
-        const dR = r - bR;
-        const dG = g - bG;
-        const dB = b - bB;
-
-        const posDR = Math.max(0, dR);
-        const posDG = Math.max(0, dG);
-        const posDB = Math.max(0, dB);
-        const maxPosDelta = Math.max(posDR, posDG, posDB);
+        const dR = Math.max(0, r - bR);
+        const dG = Math.max(0, g - bG);
+        const dB = Math.max(0, b - bB);
 
         const lumCurr = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         const lumBase = 0.2126 * bR + 0.7152 * bG + 0.0722 * bB;
         const addedLum = lumCurr - lumBase;
 
         const baseMax = Math.max(bR, bG, bB);
-        const baseMin = Math.min(bR, bG, bB);
-        const baseChroma = baseMax - baseMin;
-
         const currMax = Math.max(r, g, b);
         const currMin = Math.min(r, g, b);
         const currChroma = currMax - currMin;
         const satCurr = currMax > 0 ? currChroma / currMax : 0;
 
-        // Ignorar únicamente tonos de piel apagados de baja luminosidad y baja ganancia,
-        // permitiendo cualquier color de toda la gama cromática (incluidos rojo, naranja, ámbar, magenta, etc.)
-        // cuando aporta alta luz o saturación intensa.
+        // Ignorar tonos de piel apagados de baja luminosidad/ganancia
         const isDullSkin =
           r > g &&
           g > b &&
@@ -1598,134 +1578,81 @@
           satCurr >= 0.14 &&
           satCurr <= 0.56 &&
           currMax < 175 &&
-          addedLum < 38;
+          addedLum < 45;
 
-        if (isDullSkin) {
-          pwmHoldBuffer[idx] *= PWM_RETENTION * 0.4;
-          pwmHoldBuffer[idx + 1] *= PWM_RETENTION * 0.4;
-          pwmHoldBuffer[idx + 2] *= PWM_RETENTION * 0.4;
-          pwmHoldBuffer[idx + 3] *= PWM_RETENTION * 0.4;
-          continue;
-        }
+        if (isDullSkin) continue;
 
-        // Comprobación de máximo local en vecindario cercano (radio 3 px) para rechazar
-        // reflejos secundarios proyectados en paredes, objetos o superficies cercanas al emisor.
+        // Filtro anti-halo y anti-luz residual:
+        // Comparamos el píxel con el máximo local (radio 3) y el promedio del anillo exterior (radio 4)
+        // para aceptar únicamente el núcleo puntual directo del emisor y suprimir cualquier halo residual alrededor.
         const px = p % w;
         const py = (p / w) | 0;
-        let localMaxPeak = currMax;
-        const x0 = Math.max(0, px - 3);
-        const x1 = Math.min(w - 1, px + 3);
-        const y0 = Math.max(0, py - 3);
-        const y1 = Math.min(h - 1, py + 3);
+        let localMaxAdded = addPeak;
+        let ringSum = 0;
+        let ringCount = 0;
+
+        const x0 = Math.max(0, px - 4);
+        const x1 = Math.min(w - 1, px + 4);
+        const y0 = Math.max(0, py - 4);
+        const y1 = Math.min(h - 1, py + 4);
+
         for (let ny = y0; ny <= y1; ny++) {
           const nRow = ny * w;
+          const dy = Math.abs(ny - py);
           for (let nx = x0; nx <= x1; nx++) {
-            const npVal = peakMap[nRow + nx];
-            if (npVal > localMaxPeak) {
-              localMaxPeak = npVal;
+            const dx = Math.abs(nx - px);
+            const nVal = addedEnergyMap[nRow + nx];
+            if (dx <= 3 && dy <= 3) {
+              if (nVal > localMaxAdded) localMaxAdded = nVal;
+            } else {
+              ringSum += nVal;
+              ringCount++;
             }
           }
         }
 
-        // Un reflejo en el entorno tiene menor intensidad que el núcleo cercano o menor contraste sobre el fondo
-        const isLocalReflection = (localMaxPeak - currMax) >= 16 && satCurr < 0.65;
-        if (isLocalReflection) {
-          pwmHoldBuffer[idx] *= PWM_RETENTION * 0.5;
-          pwmHoldBuffer[idx + 1] *= PWM_RETENTION * 0.5;
-          pwmHoldBuffer[idx + 2] *= PWM_RETENTION * 0.5;
-          pwmHoldBuffer[idx + 3] *= PWM_RETENTION * 0.5;
+        // Si es un halo difuso alrededor de un núcleo más brillante, descartar
+        if ((localMaxAdded - addPeak) >= 18) continue;
+
+        // Si toda la zona circundante subió de brillo de forma uniforme (luz residual ambiental / rebote), descartar
+        const ringAvg = ringCount > 0 ? ringSum / ringCount : 0;
+        if (ringAvg > addPeak * 0.72 && addPeak < 210) continue;
+
+        const baseAlreadyHigh = baseMax >= highlightFloor || lumBase >= highlightFloor;
+        const isDirectEmitterCore =
+          (currMax >= highlightFloor && (lumCurr >= highlightFloor * 0.74 || satCurr >= 0.42)) ||
+          (currMax >= Math.max(125, highlightFloor - 10) && satCurr >= 0.58 && currChroma >= 85);
+
+        const hasStrongAddedLight =
+          addPeak >= minAddedPeak &&
+          (addedLum >= minAddedLum || (satCurr >= 0.55 && addPeak >= minAddedPeak * 1.1));
+
+        if (!isDirectEmitterCore || !hasStrongAddedLight) continue;
+
+        if (ignoreStaticBg && baseAlreadyHigh && (currMax - baseMax) < Math.max(28, minAddedPeak)) {
           continue;
         }
 
-        const baseAlreadyHigh = baseMax >= highlightFloor || lumBase >= highlightFloor;
-        const addedChromaShift = Math.max(0, currChroma - baseChroma);
-        const chromaDeltaMag = Math.hypot(
-          dR - (dR + dG + dB) / 3,
-          dG - (dR + dG + dB) / 3,
-          dB - (dR + dG + dB) / 3
-        );
+        // Extraer estrictamente la luz añadida pura (sin mezclar el color del fondo)
+        const normGain = Math.max(0.25, Math.min(1.0, addPeak / 215)) * capturedLightIntensity;
+        const clampedGain = Math.max(0.2, Math.min(1.5, normGain));
 
-        const emitterCoreFloor = Math.max(highlightFloor, 140);
-        const isDirectEmitterCore =
-          (currMax >= emitterCoreFloor && (lumCurr >= emitterCoreFloor * 0.74 || satCurr >= 0.45)) ||
-          (currMax >= Math.max(120, highlightFloor - 8) && satCurr >= 0.6 && currChroma >= 82);
-
-        const hasNewHighlightGain =
-          addedLum >= Math.max(20, minAddedLum) &&
-          maxPosDelta >= Math.max(24, minAddedLum) &&
-          (currMax - baseMax) >= Math.max(22, Math.round(minAddedLum * 0.85));
-
-        const hasNewChromaticHighlight =
-          (addedChromaShift >= Math.max(22, minAddedChroma) || chromaDeltaMag >= Math.max(26, minAddedChroma * 1.15)) &&
-          maxPosDelta >= Math.max(20, Math.round(minAddedLum * 0.78)) &&
-          currMax >= Math.max(120, highlightFloor - 10) &&
-          satCurr >= 0.48;
-
-        let accepted = false;
-        if (isDirectEmitterCore && (hasNewHighlightGain || hasNewChromaticHighlight)) {
-          const staticMargin = Math.max(20, Math.round(minAddedLum * 0.65));
-          accepted = !ignoreStaticBg || !baseAlreadyHigh || (currMax - baseMax) >= staticMargin;
-        }
-
-        let instR = 0;
-        let instG = 0;
-        let instB = 0;
-        let instA = 0;
-
-        if (accepted) {
-          const addR = Math.max(0, r - Math.min(bR, r));
-          const addG = Math.max(0, g - Math.min(bG, g));
-          const addB = Math.max(0, b - Math.min(bB, b));
-
-          const peakAdd = Math.max(addR, addG, addB);
-          const srcPeak = Math.max(r, g, b);
-          const effectiveR = peakAdd >= 20 ? addR : Math.max(0, r - baseMax * 0.8);
-          const effectiveG = peakAdd >= 20 ? addG : Math.max(0, g - baseMax * 0.8);
-          const effectiveB = peakAdd >= 20 ? addB : Math.max(0, b - baseMax * 0.8);
-
-          const effPeak = Math.max(effectiveR, effectiveG, effectiveB);
-          if (effPeak > 0) {
-            const normGain = Math.max(0.2, Math.min(1.0, Math.max(addedLum / 120, effPeak / 200, srcPeak / 255))) * capturedLightIntensity;
-            const clampedGain = Math.max(0.15, Math.min(1.5, normGain));
-            const effMin = Math.min(effectiveR, effectiveG, effectiveB);
-            const effSat = effPeak > 0 ? (effPeak - effMin) / effPeak : 0;
-            const colorScale = effSat > 0.25 ? 1.05 : 0.9;
-
-            instR = Math.min(255, Math.round(effectiveR * (0.65 + 0.55 * clampedGain) * colorScale));
-            instG = Math.min(255, Math.round(effectiveG * (0.65 + 0.55 * clampedGain) * colorScale));
-            instB = Math.min(255, Math.round(effectiveB * (0.65 + 0.55 * clampedGain) * colorScale));
-            instA = Math.max(35, Math.min(255, Math.round(clampedGain * 235)));
-          }
-        }
-
-        const holdR = Math.max(instR, pwmHoldBuffer[idx] * PWM_RETENTION);
-        const holdG = Math.max(instG, pwmHoldBuffer[idx + 1] * PWM_RETENTION);
-        const holdB = Math.max(instB, pwmHoldBuffer[idx + 2] * PWM_RETENTION);
-        const holdA = Math.max(instA, pwmHoldBuffer[idx + 3] * PWM_RETENTION);
-
-        pwmHoldBuffer[idx] = holdR;
-        pwmHoldBuffer[idx + 1] = holdG;
-        pwmHoldBuffer[idx + 2] = holdB;
-        pwmHoldBuffer[idx + 3] = holdA;
-
-        const outR = Math.min(255, Math.round(holdR));
-        const outG = Math.min(255, Math.round(holdG));
-        const outB = Math.min(255, Math.round(holdB));
-        const outA = Math.min(255, Math.round(holdA));
+        const outR = Math.min(255, Math.round(dR * (0.75 + 0.45 * clampedGain)));
+        const outG = Math.min(255, Math.round(dG * (0.75 + 0.45 * clampedGain)));
+        const outB = Math.min(255, Math.round(dB * (0.75 + 0.45 * clampedGain)));
+        const outA = Math.max(95, Math.min(255, Math.round(clampedGain * 240)));
 
         emit[idx] = outR;
         emit[idx + 1] = outG;
         emit[idx + 2] = outB;
         emit[idx + 3] = outA;
 
-        if (outA >= 45 && Math.max(outR, outG, outB) >= 12) {
-          activeCount++;
-        }
+        activeCount++;
       }
 
       const persistence = Number(persistenceSlider.value);
       if (persistence < 100) {
-        const normDecay = (100 - persistence) / 100; // 0.01 en 99% -> 1.00 en 0%
+        const normDecay = (100 - persistence) / 100;
         const fadeStep = Math.min(0.75, 0.008 + Math.pow(normDecay, 1.65) * 0.68);
         strokeCtx.save();
         strokeCtx.globalCompositeOperation = "destination-out";
@@ -1734,28 +1661,30 @@
         strokeCtx.restore();
       }
 
-      if (activeCount > 0 && activeCount <= pixelCount * 0.35) {
+      if (activeCount > 0 && activeCount <= pixelCount * 0.25) {
         const localPoints = extractEmitterCoreClusters(emit, w, h);
-        if (localPoints.length > 0 && localPoints.length <= 24) {
+        if (localPoints.length > 0 && localPoints.length <= 20) {
           strokeCtx.save();
-          strokeCtx.globalCompositeOperation = "lighter";
+          // Usamos 'screen' en lugar de 'lighter' para evitar que la luz se sature hacia blanco
+          // o acumule halos residuales si el punto pasa varias veces o se mueve despacio.
+          strokeCtx.globalCompositeOperation = "screen";
           for (let i = 0; i < localPoints.length; i++) {
             const pt = localPoints[i];
             const px = pt.x * scaleX;
             const py = pt.y * scaleY;
-            const rad = Math.max(2.6, Math.min(12, pt.radius * ((scaleX + scaleY) * 0.5)));
+            const rad = Math.max(2.4, Math.min(10.5, pt.radius * ((scaleX + scaleY) * 0.46)));
 
-            const iScale = Math.max(0.15, Math.min(1.6, Number(lightIntensitySlider.value) / 100));
-            const aCore = Math.min(1, 0.95 * iScale);
-            const aMid = Math.min(1, 0.72 * iScale);
-            const grad = strokeCtx.createRadialGradient(px, py, 0, px, py, rad * 1.35);
-            grad.addColorStop(0, `rgba(${Math.min(255, Math.round(pt.r * iScale + 35))}, ${Math.min(255, Math.round(pt.g * iScale + 35))}, ${Math.min(255, Math.round(pt.b * iScale + 35))}, ${aCore.toFixed(3)})`);
-            grad.addColorStop(0.55, `rgba(${Math.min(255, Math.round(pt.r * iScale))}, ${Math.min(255, Math.round(pt.g * iScale))}, ${Math.min(255, Math.round(pt.b * iScale))}, ${aMid.toFixed(3)})`);
+            const iScale = Math.max(0.15, Math.min(1.5, Number(lightIntensitySlider.value) / 100));
+            const aCore = Math.min(0.96, 0.9 * iScale);
+            const aMid = Math.min(0.65, 0.58 * iScale);
+            const grad = strokeCtx.createRadialGradient(px, py, 0, px, py, rad * 1.15);
+            grad.addColorStop(0, `rgba(${Math.min(255, Math.round(pt.r * iScale + 20))}, ${Math.min(255, Math.round(pt.g * iScale + 20))}, ${Math.min(255, Math.round(pt.b * iScale + 20))}, ${aCore.toFixed(3)})`);
+            grad.addColorStop(0.5, `rgba(${Math.min(255, Math.round(pt.r * iScale))}, ${Math.min(255, Math.round(pt.g * iScale))}, ${Math.min(255, Math.round(pt.b * iScale))}, ${aMid.toFixed(3)})`);
             grad.addColorStop(1, `rgba(${pt.r}, ${pt.g}, ${pt.b}, 0)`);
 
             strokeCtx.fillStyle = grad;
             strokeCtx.beginPath();
-            strokeCtx.arc(px, py, rad * 1.35, 0, Math.PI * 2);
+            strokeCtx.arc(px, py, rad * 1.15, 0, Math.PI * 2);
             strokeCtx.fill();
           }
           strokeCtx.restore();
